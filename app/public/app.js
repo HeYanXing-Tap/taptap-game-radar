@@ -79,6 +79,10 @@ function prefsSet(patch) {
   state.tabOrder = sanitizeTabs(p.tabs);
   state.view = state.tabOrder[0];
   if (state.compact) document.body.classList.add('compact');
+  // 静态 HTML 里的兜底顺序是「重点游戏 → 重点新闻」，但用户改过顺序时必须**首帧就按他的来**。
+  // 原来要等 detectMode() 那个异步探测回来才重绘 Tab，于是先闪一下旧顺序再跳——
+  // 看着像「点进去是新闻在前，过一下才变游戏在前」。这里同步画一次，异步回来再画一次（内容一样）。
+  renderTabs();
 }
 
 /** 按当前顺序重绘 Tab（顺序、高亮都从 state 来，避免两处真相） */
