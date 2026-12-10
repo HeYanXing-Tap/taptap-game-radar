@@ -7,6 +7,7 @@ import { buildFreshPicks, buildPools } from './pools.ts';
 import type { FreshSteam } from './pools.ts';
 import { appDetails, type HypeHit } from './steam.ts';
 import { rising } from './snapshots.ts';
+import { fillMissingCovers } from './covers.ts';
 import { thresholdFor } from './score.ts';
 import { computeHeat } from './cluster.ts';
 import { getDigest, listDigests } from './digest.ts';
@@ -143,6 +144,11 @@ async function buildFreshFromTopics(taken: { names: Set<string>; appids: Set<str
       /* 补图失败不影响入池 */
     }
   }
+
+  // Steam 还没有商店页的那几款（今天这种「刚公布」的稿子），文章页其实是有图的，
+  // 但日文 RSS 不带 enclosure。这里退回 og:image，并且下载到 data/covers 自己托管——
+  // 4Gamer / Automaton 都防盗链，热链过来照样是空白。
+  await fillMissingCovers(picks, { max: 8 });
   return picks;
 }
 
@@ -176,6 +182,8 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
       if (radar === 'game') {
         // 重点游戏不再「一张榜按分数排」：分三池，每天各取固定名额（见 src/pools.ts）。
         const pools = buildPools(all, { growth, hype }, watch);
+        // 池子里的卡片也可能没图（Steam 没查到的独游、只有 B 站视频的），同样兜一层。
+        await fillMissingCovers(pools.all.concat(pools.watch), { max: 10 });
         for (const e of pools.all) {
           const k = (e.game_key || e.games?.[0] || '').trim();
           if (k) takenNames.add(k);

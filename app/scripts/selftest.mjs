@@ -14,6 +14,7 @@ import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
+import { ogImageOf } from '../src/covers.ts';
 
 let pass = 0;
 let fail = 0;
@@ -251,7 +252,17 @@ console.log('\n[12] 创意新游（第四池）');
   ok('多款按选题分倒序', list.length === 2 && list[0].total === 81 && list[1].game_key === 'Apomo District');
 }
 
-console.log('\n[11] stripHtml');
+console.log('\n[11] 封面兜底');
+{
+  const page = 'https://www.4gamer.net/games/065/G106561/20261209045/';
+  const real = '<html><head><meta property="og:image" content="https://www.4gamer.net/games/065/G106561/20261209045/SS/002.jpg" /></head></html>';
+  ok('取 og:image', ogImageOf(real, page) === 'https://www.4gamer.net/games/065/G106561/20261209045/SS/002.jpg');
+  ok('属性顺序反过来也认', ogImageOf('<meta content="https://a.b/c.jpg" property="og:image">', page) === 'https://a.b/c.jpg');
+  ok('相对路径补成绝对', ogImageOf('<meta property="og:image" content="//cdn.x.com/a.png">', page) === 'https://cdn.x.com/a.png');
+  ok('没有就返回 null（游民这类站确实没有）', ogImageOf('<html><body>no image</body></html>', page) === null);
+}
+
+console.log('\n[12] stripHtml');
 ok('去脚本', stripHtml('<script>evil()</script>正文') === '正文');
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
