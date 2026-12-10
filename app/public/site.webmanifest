@@ -1,0 +1,14 @@
+{
+  "name": "游戏资讯雷达",
+  "short_name": "资讯雷达",
+  "description": "给游戏编辑看的每日选题与重点游戏雷达",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#fbfaf6",
+  "theme_color": "#fbfaf6",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

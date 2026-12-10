@@ -1,0 +1,370 @@
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { APP_ROOT } from './config.ts';
+
+import { board } from './pipeline.ts';
+import { buildFreshPicks, buildPools } from './pools.ts';
+import type { FreshSteam } from './pools.ts';
+import { appDetails, type HypeHit } from './steam.ts';
+import { rising } from './snapshots.ts';
+import { thresholdFor } from './score.ts';
+import { computeHeat } from './cluster.ts';
+import { getDigest, listDigests } from './digest.ts';
+import { allSources } from './sources.ts';
+import { buildWeeklyArchive } from './archive.ts';
+import { exec, q } from './db.ts';
+import { displayScore, diversify } from './rank.ts';
+import type { Radar } from './types.ts';
+
+const OUT = join(APP_ROOT, 'public', 'data');
+
+/**
+ * 仓库地址：前端「共创反馈 / 提信源」链接要用它，脚本里不再写死个人域名。
+ * CI 里由 workflow 传 RADAR_REPO，本地没传就留空（前端会自动隐藏入口）。
+ */
+function repoSlug(): string {
+  return process.env.RADAR_REPO || process.env.GITHUB_REPOSITORY || '';
+}
+
+function stampAssets(): void {
+  const build = String(Date.now());
+  const file = join(APP_ROOT, 'public', 'index.html');
+  const html = readFileSync(file, 'utf8');
+  const next = html
+    .replace(/href="style\.css(\?v=\d+)?"/, `href="style.css?v=${build}"`)
+    .replace(/src="app\.js(\?v=\d+)?"/, `src="app.js?v=${build}"`);
+  if (next !== html) writeFileSync(file, next);
+}
+
+function write(name: string, data: unknown): void {
+  writeFileSync(join(OUT, name), JSON.stringify(data));
+}
+
+/**
+ * 导出静态数据。给「没有常开机器」的用法：GitHub Actions 定时跑完，
+ * 把结果写成 JSON 一起提交，看板就变成纯静态页，任何静态托管都能放。
+ */
+/** 编辑部在 Slack 里圈过的作品（appid）。这些标的不该因为分数低就从看板上消失。 */
+function watchAppids(): Set<string> {
+  try {
+    const p = join(APP_ROOT, 'watch-appids.txt');
+    return new Set(
+      readFileSync(p, 'utf8')
+        .split(/\n/)
+        .map((x) => x.trim())
+        .filter((x) => /^\d+$/.test(x))
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * 重点游戏的「今日焦点」：不看分数，按「今天新抓到」排。
+ * 编辑部要的是「今天冒出来什么新标的」，而不是「历史上分最高的是谁」——
+ * 后者已经由下面的榜单负责了。
+ */
+export function buildGameFocus(limit = 4, hype?: Map<string, HypeHit>) {
+  // 「今日焦点」= 三池里今天最该先看的那几条。
+  // 以前它是另一套由头系统（今天抓到 / 几家在说 / B站播放），和榜单两套逻辑互相打架：
+  // 同一个作品可能进焦点却不进池，或者反过来。现在只留一条路径。
+  // 重点游戏池按「作品」建，不按「稿子」建：忽略时间窗，只要作品本身还没发售就值得看一眼。
+  const all = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true });
+  const pools = buildPools(all, { growth: growthMap(), hype }, watchAppids());
+  const picked = [...pools.upcoming, ...pools.launch, ...pools.surge].slice(0, limit);
+  return picked.map((e) => ({ ...e, why: e.pool_why, total: e.stage_score ?? e.total, pass: true }));
+}
+
+/** 7 天评价数增幅（appid → ratio）。没有足够快照时是空 Map。 */
+function growthMap(): Map<number, number> {
+  const map = new Map<number, number>();
+  for (const r of rising({ days: 7, minReviews: 1, limit: 2000 })) {
+    if (r.appid && Number.isFinite(r.ratio)) map.set(Number(r.appid), Number(r.ratio));
+  }
+  return map;
+}
+
+/**
+ * 创意新游：从选题雷达里捞「点子很炸但还在未发售」的独立新游。
+ * 名字来自模型抽取的 games[0]，Steam 状态与发行商来自本地 games 表——
+ * 导出阶段不联网、不调模型，库里没有这款就当作「刚曝光、还没有商店页」。
+ */
+async function buildFreshFromTopics(taken: { names: Set<string>; appids: Set<string> }) {
+  const topics = board('topic', { days: 7, limit: 500, onlyPassing: false });
+  const names = new Set<string>();
+  for (const e of topics) for (const g of e.games ?? []) names.add(g.trim());
+
+  const steamMap = new Map<string, FreshSteam>();
+  if (names.size) {
+    const rows = q<{ name: string; name_cn: string | null; steam_appid: string | null; meta_json: string | null }>(
+      `SELECT name, name_cn, steam_appid, meta_json FROM games
+        WHERE steam_appid IS NOT NULL AND (name IN (${[...names].map(() => '?').join(',')})
+           OR name_cn IN (${[...names].map(() => '?').join(',')}))`,
+      ...names,
+      ...names
+    );
+    for (const r of rows) {
+      let meta: { releaseDate?: string | null; publishers?: string[] } = {};
+      try {
+        meta = JSON.parse(r.meta_json || '{}');
+      } catch {
+        meta = {};
+      }
+      const rel = meta.releaseDate ? Date.parse(meta.releaseDate) : NaN;
+      const releasedDays = Number.isFinite(rel) ? Math.floor((Date.now() - rel) / 86_400_000) : null;
+      const info: FreshSteam = {
+        appid: r.steam_appid,
+        comingSoon: Number.isFinite(rel) ? rel > Date.now() : false,
+        releasedDays: releasedDays != null && releasedDays >= 0 ? releasedDays : null,
+        released: releasedDays != null && releasedDays >= 0,
+        publishers: Array.isArray(meta.publishers) ? meta.publishers : [],
+      };
+      for (const key of [r.name, r.name_cn]) if (key) steamMap.set(key.trim().toLowerCase(), info);
+    }
+  }
+
+  const picks = buildFreshPicks(topics, {
+    steamOf: (name) => steamMap.get(name.trim().toLowerCase()) ?? null,
+    takenNames: taken.names,
+    takenAppids: taken.appids,
+  });
+
+  // 创意新游大多还没上架，资讯源也常常不带配图，卡片就会空着一块。
+  // 对已经有 appid 的那几款补一次 appdetails（最多 6 个请求），
+  // 拿到商店页头图和实机截图当封面——新版 CDN 的头图路径带 hash，前端拼不出来。
+  for (const f of picks) {
+    if (f.image || !f.appid) continue;
+    try {
+      const d = await appDetails(String(f.appid));
+      if (!d) continue;
+      if (d.headerImage) f.image = d.headerImage;
+      if (d.shots?.length) f.shot = d.shots[0];
+    } catch {
+      /* 补图失败不影响入池 */
+    }
+  }
+  return picks;
+}
+
+export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<string, number>> {
+  mkdirSync(OUT, { recursive: true });
+
+  const counts: Record<string, number> = {};
+
+  // 涨速：7 天评价数增幅。没有足够快照时是空 Map，池 C 会降级用 B 站补位。
+  const growth = growthMap();
+  const watch = watchAppids();
+
+  // 创意新游：三池用掉的名字/appid 先攒起来，第四池不重复收录同一款。
+  const takenNames = new Set<string>();
+  const takenAppids = new Set<string>();
+  let fresh: ReturnType<typeof buildFreshPicks> = [];
+
+  for (const days of [1, 3, 7, 14]) {
+    for (const radar of ['topic', 'game'] as Radar[]) {
+      // 导出时把「没过门槛」的也带上，并算好 pass，让网页自己决定收不收。
+      // 否则作品队列常常只有两三条，看着像坏了。
+      // 重点游戏按「作品」建池：忽略稿子时间窗，否则三个月前写过、但明年才发售的
+      // 作品会被时间窗切掉，抢跑池就空了。选题仍然按发布时间看。
+      const all =
+        radar === 'game'
+          ? board('game', { days, limit: 5000, onlyPassing: false, ignoreWindow: true })
+          : board('topic', { days, limit: 400, onlyPassing: false });
+      const isWatch = (e: { appid?: number | null }) => !!e.appid && watch.has(String(e.appid));
+
+      let entries: Array<Record<string, unknown>>;
+      if (radar === 'game') {
+        // 重点游戏不再「一张榜按分数排」：分三池，每天各取固定名额（见 src/pools.ts）。
+        const pools = buildPools(all, { growth, hype }, watch);
+        for (const e of pools.all) {
+          const k = (e.game_key || e.games?.[0] || '').trim();
+          if (k) takenNames.add(k);
+          if (e.appid) takenAppids.add(String(e.appid));
+        }
+        const seen = new Set<number>();
+        entries = [...pools.all, ...pools.watch]
+          .filter((e) => (seen.has(e.item_id) ? false : (seen.add(e.item_id), true)))
+          .map((e) => ({
+            ...e,
+            watch: isWatch(e) || undefined,
+            // 进池就是「今天该看的」；watch 里的是编辑部圈过但今天不进池的，标成未过。
+            pass: !!e.stage,
+          }));
+      } else {
+        // 选题仍按五轴分 + 门槛，只是把没过门槛的一并带出来给「含未过门槛」开关用。
+        // 时间衰减只写进 display_score（排序与展示都看它），库里的 total 不动。
+        // 前端卡片仍显示原始选题分——界面保持干净，排序由发布时间自己解释。
+        const now = Date.now();
+        const scored = all
+          .filter((e) => e.total >= 55)
+          .map((e) => ({ ...e, display_score: displayScore(e, now) }));
+        // 先按衰减分排，再做多样性限流（同游戏前 15 名 ≤2、整榜 ≤5，超额顺延）。
+        scored.sort((a, b) => b.display_score - a.display_score || b.total - a.total);
+        entries = diversify(scored)
+          .slice(0, 150)
+          .map((e) => ({
+            ...e,
+            pass: e.total >= thresholdFor(radar, e.tier),
+          }));
+      }
+
+      // 重点游戏按池顺序输出（抢跑 → 首发 → 黑马 → watch），这样前端不用再排一遍；
+      // 选题仍按分数。
+      if (radar === 'game') {
+        const order: Record<string, number> = { upcoming: 0, launch: 1, surge: 2 };
+        entries.sort(
+          (a, b) =>
+            (order[String(a.stage ?? '')] ?? 3) - (order[String(b.stage ?? '')] ?? 3) ||
+            Number(b.stage_score ?? 0) - Number(a.stage_score ?? 0)
+        );
+      }
+      // 选题分支不再重排：上面 diversify() 已经把「超额条目顺延到 16 位之后」，
+      // 再按 display_score 排一次等于把顺延结果打回原位，限流就白做了。
+      if (radar === 'game' && days === 14) {
+        fresh = await buildFreshFromTopics({ names: takenNames, appids: takenAppids });
+        write('game-fresh.json', fresh);
+        counts.fresh = fresh.length;
+        write(`${radar}-${days}.json`, { radar, days, entries, fresh });
+      } else {
+        write(`${radar}-${days}.json`, { radar, days, entries });
+      }
+      if (days === (radar === 'game' ? 14 : 3)) counts[radar] = entries.filter((e) => e.pass).length;
+    }
+  }
+
+  const allHeat = computeHeat();
+  const hot = allHeat.slice(0, 40);
+  write('hot.json', hot);
+  counts.hot = hot.length;
+
+  // 今日必知：不看分数，也不按热度排——按「有几个人在说」排。
+  // 热度会随 48 小时半衰掉下去，但「五家媒体都在写」这件事本身不会一夜蒸发。
+  // 「今日必知」= 真有多家在说，而且至少有两家游戏垂类媒体在说。
+  // 一道闸门（≥1 家）不够：游民星空/3DM 会转发娱乐社会新闻，一条皮草抵制也能凑 1 家；
+  // 两道（≥2 家）才说明游戏圈内部真的在传，而不是热搜顺带被抄了一条。
+  const mustKnow = allHeat
+    .filter((e) => e.sources >= 3 && e.media >= 2)
+    .sort((a, b) => b.sources - a.sources || b.heat - a.heat)
+    .slice(0, 8);
+  write('mustknow.json', mustKnow);
+  counts.mustknow = mustKnow.length;
+
+  // 涨幅榜：绝对值榜被 3A 占满，涨幅才是「刚起来」的信号。
+  // 需要几天快照才有数据，所以空数组是正常状态，前端据此隐藏整块。
+  const risingRows = rising({ days: 7, minReviews: 10, limit: 12 });
+  write('rising.json', risingRows);
+  counts.rising = risingRows.length;
+
+  // 重点游戏的「今日焦点」：不看分数，按「今天新抓到」排。
+  // 编辑部要的是「今天冒出来什么新标的」，而不是「历史上分最高的是谁」——
+  // 后者已经由下面的榜单负责了。
+    const gameFocus = buildGameFocus(4, hype);
+  write('game-focus.json', gameFocus);
+  counts.gameFocus = gameFocus.length;
+
+  const digests = listDigests(60);
+  write('digests.json', digests);
+  counts.digests = digests.length;
+
+  // 存档页的按周复盘：跨天同类项合并 + 三池去重，只读库里已有的分数。
+  const weeks = buildWeeklyArchive();
+  write('archive-weekly.json', weeks);
+  counts.weeks = weeks.length;
+
+  stampAssets();
+
+  if (digests.length) {
+    const latest = digests[0];
+    write('digest-latest.json', { date: latest.date, markdown: getDigest(latest.date) });
+    // 日报历史，供静态页切换
+    // 存档底部要能按天复制原始日报发群，所以带上库里全部日期的正文。
+    const history = digests.map((d) => ({ date: d.date, markdown: getDigest(d.date) }));
+    write('digest-history.json', history);
+  }
+
+  const stats = {
+    items: q<{ n: number }>('SELECT COUNT(*) AS n FROM items')[0]?.n ?? 0,
+    events: q<{ n: number }>('SELECT COUNT(*) AS n FROM events')[0]?.n ?? 0,
+    sources: q<{ n: number }>('SELECT COUNT(*) AS n FROM sources WHERE enabled = 1')[0]?.n ?? 0,
+    scored: q<{ n: number }>('SELECT COUNT(*) AS n FROM scores')[0]?.n ?? 0,
+    // 只认已经发生的时刻：Steam 未发售作品的发售日会混进来，让「最新」显示成未来
+    latest_item:
+      q<{ ts: string }>(
+        `SELECT COALESCE(published_at, fetched_at) AS ts FROM items
+         WHERE COALESCE(published_at, fetched_at) <= ?
+         ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT 1`,
+        new Date().toISOString()
+      )[0]?.ts ?? null,
+    generated_at: new Date().toISOString(),
+    repo: repoSlug() || null,
+  };
+  write('stats.json', stats);
+
+  write('sources.json', allSources());
+
+  // 给「npm start 一键拉数据」用：列出本目录有哪些 JSON，客户端不用硬编码清单。
+  const files = readdirSync(OUT)
+    .filter((f) => f.endsWith('.json') && f !== 'manifest.json')
+    .sort();
+  write('manifest.json', { generated_at: stats.generated_at, repo: stats.repo, files });
+
+  return counts;
+}
+
+/**
+ * 只保留最近 N 天的条目。GitHub 上要靠这个把仓库体积压住。
+ *
+ * 除了条目本身，还有三张「只增不减」的表要顺手收一下：
+ * - `snapshots` 是涨速的唯一数据源，留半年足够算 7 天/30 天涨幅；
+ * - `runs` 只是运行日志，90 天前的没有回看价值；
+ * - `alias_cache` 有 TTL（命中 30 天 / 确认查不到 7 天），过期行永远读不到，纯占地方。
+ */
+export function prune(days = 45): {
+  items: number;
+  events: number;
+  snapshots: number;
+  runs: number;
+  alias: number;
+} {
+  const now = Date.now();
+  const cutoff = new Date(now - days * 86_400_000).toISOString();
+  const before = q<{ n: number }>('SELECT COUNT(*) AS n FROM items')[0]?.n ?? 0;
+
+  exec('DELETE FROM items WHERE COALESCE(published_at, fetched_at) < ?', cutoff);
+  exec('DELETE FROM scores WHERE item_id NOT IN (SELECT id FROM items)');
+  exec('DELETE FROM prescreen WHERE item_id NOT IN (SELECT id FROM items)');
+  // 没有任何条目的事件也一起清掉
+  exec('DELETE FROM events WHERE id NOT IN (SELECT DISTINCT event_id FROM items WHERE event_id IS NOT NULL)');
+
+  // snapshots.day 是 'YYYY-MM-DD' 字符串，按字典序和日期边界比较
+  const snapshotCutoff = new Date(now - 180 * 86_400_000).toISOString().slice(0, 10);
+  const snaps = q<{ n: number }>('SELECT COUNT(*) AS n FROM snapshots')[0]?.n ?? 0;
+  exec('DELETE FROM snapshots WHERE day < ?', snapshotCutoff);
+  const snapsAfter = q<{ n: number }>('SELECT COUNT(*) AS n FROM snapshots')[0]?.n ?? 0;
+
+  const runsCutoff = new Date(now - 90 * 86_400_000).toISOString();
+  const runsBefore = q<{ n: number }>('SELECT COUNT(*) AS n FROM runs')[0]?.n ?? 0;
+  exec('DELETE FROM runs WHERE started_at < ?', runsCutoff);
+  const runsAfter = q<{ n: number }>('SELECT COUNT(*) AS n FROM runs')[0]?.n ?? 0;
+
+  // 和 steam.ts 里 readAlias() 的 TTL 保持一致：命中 30 天、确认查不到 7 天
+  const hitCutoff = new Date(now - 30 * 86_400_000).toISOString();
+  const missCutoff = new Date(now - 7 * 86_400_000).toISOString();
+  const aliasBefore = q<{ n: number }>('SELECT COUNT(*) AS n FROM alias_cache')[0]?.n ?? 0;
+  exec(
+    'DELETE FROM alias_cache WHERE (appid IS NOT NULL AND at < ?) OR (appid IS NULL AND at < ?)',
+    hitCutoff,
+    missCutoff
+  );
+  const aliasAfter = q<{ n: number }>('SELECT COUNT(*) AS n FROM alias_cache')[0]?.n ?? 0;
+
+  const after = q<{ n: number }>('SELECT COUNT(*) AS n FROM items')[0]?.n ?? 0;
+  const events = q<{ n: number }>('SELECT COUNT(*) AS n FROM events')[0]?.n ?? 0;
+  return {
+    items: before - after,
+    events,
+    snapshots: snaps - snapsAfter,
+    runs: runsBefore - runsAfter,
+    alias: aliasBefore - aliasAfter,
+  };
+}

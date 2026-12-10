@@ -1,0 +1,225 @@
+name: daily-radar
+
+# 一天两版：早间全量扫一遍，午间只把新出的资讯补进来。
+#   早间 22:00 UTC（北京 06:00）—— 抓取 + 发现 + 聚簇 + 预筛 + 细评 + 日报
+#   午间 05:00 UTC（北京 13:00）—— 跳过两门「发现」与运维步骤，约 10–15 分钟
+# 结果都写回仓库；radar.db 走 Actions 缓存，这样每次只抓增量、日报能连着出。
+on:
+  schedule:
+    # GitHub 的 cron 是 UTC，而且排程严重不守时（实测延迟 4–7 小时，也见过提前 5 小时）。
+    # 早间写 22:00 UTC = 北京 06:00，实际落在上班前后。
+    - cron: '23 21 * * *'
+    # 午间写 05:00 UTC = 北京 13:00，留出排程延迟与 10–15 分钟运行时间，
+    # 保证 14:00 上班第一眼就能看到一版更新的。
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'full=完整跑（默认）；light=只抓新资讯、跳过发现与运维'
+        type: choice
+        options: [full, light]
+        default: full
+      ids:
+        description: '定向重打：填条目 id（逗号分隔），只重打这几条、跳过整轮流程'
+        required: false
+        default: ''
+      ids_radar:
+        description: '定向重打用的雷达'
+        type: choice
+        options: [game, topic]
+        default: game
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-radar
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # 午间那轮（cron 17 4 * * *）与手动选 light 时走轻量流程
+      LIGHT: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 4 * * *') || (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'light') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # radar.db 是唯一会被每天改写的二进制状态（45MB 左右）。以前它跟着仓库提交，
+      # 每天给 .git 增加 15–20MB，一个月就 700MB。改成用 Actions 缓存传递：
+      # 缓存按前缀命中最近一次，7 天不访问才过期，而我们是每天跑一次。
+      # 缓存先取到 staging，别直接覆盖 checkout 里的库：
+      # 之前出现过「仓库里放了一份完整库播种，却被缓存里的旧库覆盖」的事故。
+      - name: 取回上次的数据库（staging）
+        uses: actions/cache@v4
+        with:
+          path: .cache-db/radar.db
+          key: radar-db-${{ github.run_id }}
+          restore-keys: |
+            radar-db-
+
+      - name: 选一份更大的库用（缓存 vs 仓库）
+        run: |
+          set -e
+          mkdir -p app/data
+          if [ -f .cache-db/radar.db ] && [ -f app/data/radar.db ]; then
+            a=$(stat -f%z .cache-db/radar.db 2>/dev/null || stat -c%s .cache-db/radar.db)
+            b=$(stat -f%z app/data/radar.db 2>/dev/null || stat -c%s app/data/radar.db)
+            if [ "$a" -gt "$b" ]; then cp .cache-db/radar.db app/data/radar.db; echo "用缓存库（$a 字节 > $b 字节）"; else echo "用仓库库（$b 字节 >= $a 字节）"; fi
+          elif [ -f .cache-db/radar.db ]; then
+            cp .cache-db/radar.db app/data/radar.db; echo "只有缓存库，已复制"
+          else
+            echo "没有缓存库，用仓库里的"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # 小黑盒没有可用的公开接口（要 _rnd 反爬 token），只能渲染页面再读 DOM。
+      # 装一个 Chrome for Testing，路径通过 CHROME_BIN 传给抓取代码。
+      - name: 安装 Chrome（小黑盒页面渲染用）
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      # 下面两步都在「跑流程」之前：它们产出的条目要能被同一轮的预筛和打分吃到，
+      # 否则当天的定档消息要等到第二天才会上榜。
+
+      # Steam 的「新品榜」看不见定档/改期/发售这类事件，但它们恰恰是
+      # 「现在可以去谈」的时点。每天把库里已有 appid 的作品重新查一遍状态。
+      - name: Steam 状态盯盘（定档 / 改期 / 发售）
+        if: env.LIGHT != 'true'
+        working-directory: app
+        run: node --disable-warning=ExperimentalWarning src/cli.ts watch --limit=120
+
+      # 编辑部在 Slack「重点游戏发掘与记录」里圈过的作品，云端读不到 Slack（要登录态），
+      # 所以把名单存进仓库，每天让机器去 Steam 查一遍，缺的就补进库。
+      # appid 那份是不需要再搜名字的（名字会搜错，appid 不会）。
+      - name: 补录编辑部圈过的作品
+        if: env.LIGHT != 'true'
+        working-directory: app
+        run: node --disable-warning=ExperimentalWarning src/cli.ts backfill --file=watch-appids.txt --namesfile=slack-games.txt
+
+      # 定向重打：改过提示词之后，把历史上那几条老文案（判断句、旧 B 站口径）按 id 洗一遍。
+      # 只跑这几条，不抓取、不预筛、不动别的分数；后续导出照常走。
+      - name: 定向重打指定条目（ids）
+        if: inputs.ids != ''
+        working-directory: app
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          # 前排归并专用：这一步要一次看 80 个事件，不能用「先想半天」的推理模型
+          LLM_MERGE_MODEL: ${{ secrets.LLM_MERGE_MODEL }}
+        run: node --disable-warning=ExperimentalWarning src/cli.ts score --radar=${{ inputs.ids_radar || 'game' }} --ids=${{ inputs.ids }}
+
+      # 定向重打后顺手打印一次「这几条为什么进/没进池」，日志里就能看出是哪道闸门拦的。
+      - name: 池子诊断（ids）
+        if: inputs.ids != ''
+        working-directory: app
+        run: node --disable-warning=ExperimentalWarning scripts/diagnose-pools.mjs --ids=${{ inputs.ids }} --days=60
+
+      - name: 抓取 → 聚簇 → 预筛 → 细评 → 日报（轻量模式跳过发现层）
+        if: inputs.ids == ''
+        working-directory: app
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          # 前排归并专用：这一步要一次看 80 个事件，不能用「先想半天」的推理模型
+          LLM_MERGE_MODEL: ${{ secrets.LLM_MERGE_MODEL }}
+          FETCH_DELAY_MS: '1200'
+          LLM_MAX_CALLS_PER_RUN: '950'
+          CHROME_BIN: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: node --disable-warning=ExperimentalWarning src/cli.ts run ${{ env.LIGHT == 'true' && '--mode=light' || '' }}
+
+      # facts 是打分那一刻写进库的字符串，池子读的是它。Steam 当时没查到、
+      # 后来 games 表补上了 appid，facts 也不会自己变——每天重刷一遍近两周的高分条目，
+      # 池子才不会一直被「Steam 未检索到」困住。纯网络请求，不调模型。
+      - name: 补发行商（分池的大厂降权要用）
+        working-directory: app
+        # 老记录里没有 publishers，而 lookupGame 有 14 天缓存，只能主动补。
+        # 走 forced appid，不搜名字、不花模型；全量轮补 400 款、轻量轮补 150 款。
+        run: node --disable-warning=ExperimentalWarning scripts/backfill-publishers.mjs --limit=${{ env.LIGHT == 'true' && 800 || 800 }} --gap=250
+
+      - name: 刷新游戏外部事实（Steam + B站）
+        working-directory: app
+        # 连 B 站热度一起强制重查（绕过 24 小时缓存）：相关性匹配改过之后，
+        # 缓存里由「单关键词撞词」算出来的播放量必须整体作废，否则池子还会拿着旧脏数据。
+        # 两轮都洗 14 天：抢跑池看的是「近 14 天有没有人在聊」，只洗 2 天会让池子
+        # 只剩最近两天的候选。差别在 B 站口径——早间强制重查（--bili=fresh），
+        # 午间走 24 小时缓存（--bili=auto），否则一轮要多花七八分钟。
+        # 纯网络请求，不调模型；脚本里每个名字之间停 700ms，防止 B 站限流把数据洗成空。
+        # 早间全量轮顺手补发行商（每个游戏多一次商店页请求，forced appid 不走名字搜索、不花模型），
+        # 分池要靠它判断「大厂自发行」；午间轻量轮省掉。
+        run: node --disable-warning=ExperimentalWarning scripts/refresh-game-facts.mjs --days=14 --min=40 --bili=${{ env.LIGHT == 'true' && 'auto' || 'fresh' }} ${{ env.LIGHT == 'true' && '' || '--publishers=on' }}
+
+      - name: 导出静态数据
+        working-directory: app
+        env:
+          # 前端「共创反馈 / 提信源」的链接要用仓库地址，不再写死个人 Pages
+          RADAR_REPO: ${{ github.repository }}
+        run: node --disable-warning=ExperimentalWarning src/cli.ts export
+
+      - name: 清理过期条目（控制库体积）
+        if: env.LIGHT != 'true'
+        working-directory: app
+        run: node --disable-warning=ExperimentalWarning src/cli.ts prune --days=45
+
+      # 跑完把库压实，让缓存里那份尽量小
+      - name: 压实数据库
+        if: env.LIGHT != 'true'
+        working-directory: app
+        run: node --disable-warning=ExperimentalWarning src/cli.ts vacuum
+
+      # actions/cache 的 post-job 保存的是它自己那份 path，
+      # 所以要把这一轮跑完的库拷回 staging，否则缓存里永远是上一次的旧库。
+      - name: 把本轮结果放回缓存目录
+        if: always()
+        run: |
+          set -e
+          if [ ! -f app/data/radar.db ]; then echo "没有产出库，跳过"; exit 0; fi
+          mkdir -p .cache-db
+          cp app/data/radar.db .cache-db/radar.db
+          ls -lh .cache-db/radar.db | awk '{print "待缓存库大小:", $5}'
+
+      # actions/cache 的自动保存会在前面任一步失败时被跳过，
+      # 那样这一轮抓到的数据就白跑了。这里显式存一份，且失败也存。
+      - name: 保存数据库缓存
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache-db/radar.db
+          key: radar-db-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # 站点与数据只发到 gh-pages，不再回写 main：
+      # main 只放代码，发布产物单独一条分支，协作者的 PR 就不会被 bot 每天两次的提交顶来顶去，
+      # 也不需要再靠 `git pull --rebase -X ours` 去猜「谁的数据才是对的」。
+      # gh-pages 是纯产物分支（每次从 app/public 重新生成），force push 是安全且幂等的。
+      - name: 发布静态站到 gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          rm -rf .ghp && mkdir -p .ghp
+          cp -R app/public/. .ghp/
+          touch .ghp/.nojekyll
+          cd .ghp
+          git init -q
+          git checkout -q -b gh-pages
+          git add -A
+          git -c user.name="game-radar-bot" \
+              -c user.email="game-radar-bot@users.noreply.github.com" \
+              commit -qm --allow-empty "站点 $(date -u '+%Y-%m-%d %H:%M') UTC"
+          for i in 1 2 3; do
+            if git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages; then
+              echo "已发布到 gh-pages"; exit 0
+            fi
+            echo "第 $i 次发布失败，3 秒后重试"
+            sleep 3
+          done
+          echo "gh-pages 连续发布失败；数据已在缓存库里，下一轮会再发"
+          exit 0

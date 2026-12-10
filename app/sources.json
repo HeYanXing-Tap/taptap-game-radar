@@ -1,0 +1,912 @@
+{
+  "version": 2,
+  "updatedAt": "2026-12-10T08:22:59.390Z",
+  "note": "信源配置。改这里不用改代码。tier 3=一手官方，2=准一手，1=二手聚合。格式说明见 docs/sources.md",
+  "sources": [
+    {
+      "id": "taptap-hot",
+      "name": "TapTap 热门榜",
+      "role": "internal",
+      "region": "cn",
+      "type": "json",
+      "url": "https://www.taptap.cn/webapiv2/app-top/v2/hits?type_name=hot",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {
+        "X-UA": "V=1&PN=WebApp&LANG=zh_CN&VN_CODE=102&LOC=CN&PLT=PC&DS=Android&UID=&OS=Android",
+        "Referer": "https://www.taptap.cn/top/download"
+      },
+      "adapter": {
+        "path": "data.list",
+        "urlTemplate": "https://www.taptap.cn/app/{app.id}",
+        "map": {
+          "title": [
+            "app.title"
+          ],
+          "url": [],
+          "summary": [
+            "app.description"
+          ],
+          "image": [
+            "app.icon.url"
+          ]
+        },
+        "heat": {
+          "hits": "app.stat.hits_total",
+          "fans": "app.stat.fans_count",
+          "reviews": "app.stat.review_count"
+        }
+      },
+      "note": "安卓热门榜。站内数据比外部热榜丰富：stat 里还有 rating.score、review_count、feed_count、video_count、wish_count、album_count。榜单无时间戳，做「新进榜」只能两次快照 diff。",
+      "clueOnly": true
+    },
+    {
+      "id": "taptap-pop",
+      "name": "TapTap 热玩榜",
+      "role": "internal",
+      "region": "cn",
+      "type": "json",
+      "url": "https://www.taptap.cn/webapiv2/app-top/v2/hits?type_name=pop",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {
+        "X-UA": "V=1&PN=WebApp&LANG=zh_CN&VN_CODE=102&LOC=CN&PLT=PC&DS=Android&UID=&OS=Android",
+        "Referer": "https://www.taptap.cn/top/played"
+      },
+      "adapter": {
+        "path": "data.list",
+        "urlTemplate": "https://www.taptap.cn/app/{app.id}",
+        "map": {
+          "title": [
+            "app.title"
+          ],
+          "url": [],
+          "summary": [
+            "app.description"
+          ],
+          "image": [
+            "app.icon.url"
+          ]
+        },
+        "heat": {
+          "hits": "app.stat.hits_total",
+          "fans": "app.stat.fans_count",
+          "reviews": "app.stat.review_count"
+        }
+      },
+      "note": "热玩榜＝近期在玩，比累计人气更贴近「现在火」。同一接口换 type_name 还能拿 24 个榜：new/sell/in_app_event_reserve/exclusive/action/strategy/idle/single/casual/sandbox_survival/management/unriddle/shooter/multiplayer/acgn/music/scenario/swordsman/otome/independent/roguelike。",
+      "clueOnly": true
+    },
+    {
+      "id": "taptap-reserve",
+      "name": "TapTap 预约榜",
+      "role": "internal",
+      "region": "cn",
+      "type": "json",
+      "url": "https://www.taptap.cn/webapiv2/app-top/v2/hits?type_name=reserve",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {
+        "X-UA": "V=1&PN=WebApp&LANG=zh_CN&VN_CODE=102&LOC=CN&PLT=PC&DS=Android&UID=&OS=Android",
+        "Referer": "https://www.taptap.cn/top/reserve"
+      },
+      "adapter": {
+        "path": "data.list",
+        "urlTemplate": "https://www.taptap.cn/app/{app.id}",
+        "map": {
+          "title": [
+            "app.title"
+          ],
+          "url": [],
+          "summary": [
+            "app.description"
+          ],
+          "image": [
+            "app.icon.url"
+          ]
+        },
+        "heat": {
+          "reserve": "app.stat.reserve_count",
+          "fans": "app.stat.fans_count",
+          "reviews": "app.stat.review_count"
+        }
+      },
+      "note": "引进信号最强：全部是未上线新游。必须带 X-UA 指纹头（不是签名，写死即可），缺了返回 INVALID_XUA。榜单无发布时间，released_time 未上线恒为 0。每页 10 条，total 150。链接直连站内游戏页 /app/{app.id}（实测 200 且标题正确）。",
+      "clueOnly": true
+    },
+    {
+      "id": "nintendo_whatsnew",
+      "name": "Nintendo（美）资讯",
+      "role": "platform",
+      "region": "global",
+      "type": "html",
+      "url": "https://www.nintendo.com/us/whatsnew/",
+      "tier": 3,
+      "enabled": true,
+      "intervalMin": 180,
+      "headers": {},
+      "adapter": {
+        "rowPattern": "\"__typename\":\"NewsArticle\"[\\s\\S]*?\"slug\":\"[^\"]*\"\\}",
+        "title": "\"title\":\"([^\"]+)\"",
+        "link": "\"url\\([^)]*\\)\":\"([^\"]+)\"",
+        "time": "\"publishDate\":\"([^\"]+)\"",
+        "summary": "\"text\\([^)]*\\)\":\"([^\"]+)\"",
+        "urlPrefix": "https://www.nintendo.com"
+      },
+      "note": "★ 没有 RSS、没有公开 JSON API。页面是 Next.js，文章数据在内嵌的 initialApolloState（Contentful）里，每条是一个 \"__typename\":\"NewsArticle\" … \"slug\":… 的 JSON 对象，title/publishDate/url/摘要都在里面，所以能用 rowPattern 抠出来。publishDate 是 ISO（2026-10-22T16:00:00.000Z），parseDate 能直吃。字段顺序若改版会挂，间隔放宽到 180 分钟。"
+    },
+    {
+      "id": "ps_blog",
+      "name": "PlayStation Blog",
+      "role": "platform",
+      "region": "global",
+      "type": "rss",
+      "url": "https://blog.playstation.com/feed/",
+      "tier": 3,
+      "enabled": true,
+      "intervalMin": 120,
+      "headers": {},
+      "adapter": {},
+      "note": "一手官方。第一方新作公布 / State of Play 汇总 / PS Plus 档期。单次 10 条。"
+    },
+    {
+      "id": "xbox_wire",
+      "name": "Xbox Wire",
+      "role": "platform",
+      "region": "global",
+      "type": "rss",
+      "url": "https://news.xbox.com/en-us/feed/",
+      "tier": 3,
+      "enabled": true,
+      "intervalMin": 120,
+      "headers": {},
+      "adapter": {},
+      "note": "一手官方。Game Pass 上下架 + ID@Xbox 独立游戏公布（ID@Xbox 那部分对引进选题最有用）。单次 10 条。"
+    },
+    {
+      "id": "itch_discover",
+      "name": "itch.io 独立游戏",
+      "role": "platform",
+      "region": "global",
+      "type": "rss",
+      "url": "https://itch.io/games/new-and-popular.xml",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 120,
+      "headers": {},
+      "adapter": {},
+      "note": "36 条/次，标题带 [Free] [Visual Novel] [Windows] 这类标签（collector 会剥掉方括号尾巴）。是「新且热」不是「最新」，日期里有去年的老游戏，所以抓完按 30 天窗口过滤——只留能进抢跑池的极早期苗子。"
+    },
+    {
+      "id": "steam_trending",
+      "name": "Steam 热销/新品/即将发售",
+      "role": "platform",
+      "region": "global",
+      "type": "json",
+      "url": "https://store.steampowered.com/api/featuredcategories?cc=cn&l=schinese",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {
+        "sections": [
+          "top_sellers.items",
+          "new_releases.items",
+          "coming_soon.items"
+        ],
+        "urlTemplate": "https://store.steampowered.com/app/{id}",
+        "map": {
+          "title": [
+            "name"
+          ],
+          "url": [],
+          "summary": [],
+          "publishedAt": [],
+          "image": [
+            "large_capsule_image",
+            "small_capsule_image",
+            "header_image"
+          ],
+          "author": []
+        },
+        "enrich": "steamApp",
+        "enrichLimit": 15
+      },
+      "note": "★ 三榜合一（热销 10 / 新品 30 / 即将发售 10），数组顺序自动当 rank 热度，cc=cn&l=schinese 给 CNY 价。enrich=steamApp 会逐条补 appdetails：品类+简介写进 summary、header 图写进 image、已发售游戏的发售日写进 publishedAt、评测总数写进 heat.reviews —— 「值得引进」的核心数值就是 recommendations.total。★ appids 不支持逗号批量（实测 400），enrich 一条一次请求，15 条≈18s，别把 enrichLimit 调太大。未发售游戏 recommendations 为 null。"
+    },
+    {
+      "id": "dayofthedevs_games",
+      "name": "Day of the Devs 参展作品库",
+      "role": "media",
+      "region": "global",
+      "type": "json",
+      "url": "https://www.dayofthedevs.org/data/games.json",
+      "tier": 3,
+      "enabled": false,
+      "intervalMin": 1440,
+      "headers": {},
+      "adapter": {
+        "path": "items",
+        "map": {
+          "title": [
+            "title"
+          ],
+          "url": [
+            "url"
+          ],
+          "summary": [
+            "showcases"
+          ],
+          "publishedAt": [],
+          "image": [
+            "thumbnail.transform"
+          ],
+          "author": [
+            "developers"
+          ]
+        }
+      },
+      "note": "历史累积，不是当期名单：官方 games.json 收录 2013 年至今所有展示会参展作品（本次实测 751 款），当期阵容由 showcase 页面的 JS 从同一 JSON 过滤后渲染，服务端没有「仅当期」的接口（/data/showcases.json 与 /data/showcases/<slug>.json 均 404）。更新随新一届 showcase，一年 2–3 次（夏季 SGF 场 + 12 月 TGA 前场），1440 分钟足够。抓到的 showcases 字段写进 summary（如 “Day of the Devs San Francisco Edition (2024)”），选题时可据此筛当期批次。JSON 无发布时间字段，故 有时间=0；作者取 developers。 ★默认停用：751 条是 2013 年至今的历史累积、且没有发布时间，一旦入库会以「抓取时间」冒充新鲜资讯，把两个队列都灌满。需要时手动 `--only=dayofthedevs_games` 取当期批次。",
+      "clueOnly": true
+    },
+    {
+      "id": "igf_finalists",
+      "name": "IGF 入围与获奖名单",
+      "role": "media",
+      "region": "global",
+      "type": "html",
+      "url": "https://igf.com/finalists-and-winners/",
+      "tier": 3,
+      "enabled": true,
+      "intervalMin": 1440,
+      "headers": {},
+      "adapter": {
+        "rowPattern": "<div class=\"Card__Wrapper[^\"]*\"[\\s\\S]*?</p>",
+        "title": "<em>([\\s\\S]*?)</em>",
+        "link": "href=\"(/entry/[^\"]+)\"",
+        "summary": "</em></a>\\s*\\(([\\s\\S]*?)\\)",
+        "urlPrefix": "https://igf.com"
+      },
+      "note": "当期名单（页面标题 2026 Finalists & Winners），不是历史累积：每年 1 月公布入围、3 月 GDC 颁奖后补获奖信息，一年只变 1 次，1440 分钟足够。★ /finalists 已 404（会被重定向到首页 404 壳），必须用 /finalists-and-winners/。站是服务端渲染的 Informa SiteBuilder，每个提名是一张 Card（div.Card__Wrapper … </p>），游戏名在 <em>、链接是 /entry/<年>/<slug>，摘要抓括号里的开发/发行商。同一游戏跨多个奖项只保留 1 条（按 /entry 链接去重），所以 49 张卡得到 40 款游戏。没有发布时间——这是名单不是新闻，属正常；不要用抓取时间冒充。",
+      "clueOnly": true
+    },
+    {
+      "id": "wholesome_presents",
+      "name": "Wholesome Games Presents 名单",
+      "role": "media",
+      "region": "global",
+      "type": "html",
+      "url": "https://wholesomegames.com/",
+      "tier": 3,
+      "enabled": true,
+      "intervalMin": 1440,
+      "headers": {},
+      "adapter": {
+        "rowPattern": "<div><div id=\"image\\d+\"[\\s\\S]*?<p id=\"text\\d+\"[\\s\\S]*?</p>",
+        "title": "<strong>([\\s\\S]*?)</strong>",
+        "link": "href=\"(https://store\\.steampowered\\.com/app/[^\"]+)\"",
+        "summary": "<em>Developed by[^<]*</em>\\s*<br\\s*/?>\\s*([\\s\\S]*?)</span>",
+        "image": "<img src=\"(assets/[^\"]+)\"",
+        "urlPrefix": "https://wholesomegames.com"
+      },
+      "note": "当期名单，但它是 Wholesome Games Presents 的发行/签约名单（首页固定展示，当前 8 款，全部带 Steam 链接），不是每年 Wholesome Direct 的参展阵容——Direct 阵容只出现在视频和新闻稿里，站内没有清单页（导航/归档均无 /direct 列表）。更新随签约与发售，约一年数次，1440 分钟足够。无发布时间（是作品目录不是新闻），故 有时间=0；摘要抓 “Developed by …” 后的一句话简介。★ 页面是纯静态 HTML，8 款游戏都只在 image/text 成对组件里，rowPattern 必须从 <div><div id=\"imageN\"> 开始才能同时圈到 Steam 链接和标题。",
+      "clueOnly": true
+    },
+    {
+      "id": "4gamers_tw",
+      "name": "4Gamers 台湾",
+      "role": "media",
+      "region": "cn",
+      "type": "rss",
+      "url": "https://www.4gamers.com.tw/rss/latest-news",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-02 实测 50 条/次，繁中原样上板不翻译（region=cn → lang=zh）。⚠ 本机 DNS 被污染（www.4gamers.com.tw 解析到 31.13.94.23 这个 Facebook IP，直连超时），实测是用 DoH 拿到真实 CloudFront IP + curl --resolve 验证的；GitHub Actions 的 DNS 正常，CI 里应能直连。若 CI 报 fetch 失败，先怀疑这一点而不是源挂了。内容偏「全球游戏圈热梗、二游争议、玩家温情故事」。"
+    },
+    {
+      "id": "automaton",
+      "name": "Automaton",
+      "role": "media",
+      "region": "jp",
+      "type": "rss",
+      "url": "https://automaton-media.com/feed/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-04 实测 200 / 60 条，parseFeed 全解析（ISO 时间、摘要 39–84 字符）。日文源，专盯日本推特奇葩游戏与二次元热梗（「11月Steam发售游戏80%同接10人未满」这类），region=jp → lang=ja 会走 translate.ts 翻中文。英文版 /en/feed/ 只有 30 条且与日文版重复，不接。"
+    },
+    {
+      "id": "bahamut_gnn",
+      "name": "巴哈姆特 GNN",
+      "role": "media",
+      "region": "cn",
+      "type": "rss",
+      "url": "https://gnn.gamer.com.tw/rss.xml",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "台湾游戏媒体，30 条/次，繁中，pubDate 完整。region 写 cn 是为了让 lang=zh 不触发翻译（繁中直接上板，编辑看得懂）。日系/二次元/手游/独立游戏的覆盖比大陆垂媒快半天，是「这几个小时里日台先动了什么」的主要来源。"
+    },
+    {
+      "id": "gcores",
+      "name": "机核",
+      "role": "media",
+      "region": "cn",
+      "type": "json",
+      "url": "https://www.gcores.com/gapi/v1/articles?page[limit]=20&sort=-published_at",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {
+        "Accept": "application/vnd.api+json"
+      },
+      "adapter": {
+        "path": "data",
+        "urlTemplate": "https://www.gcores.com/articles/{id}",
+        "map": {
+          "title": [
+            "attributes.title"
+          ],
+          "url": [],
+          "summary": [
+            "attributes.summary",
+            "attributes.desc"
+          ],
+          "publishedAt": [
+            "attributes.published-at"
+          ]
+        },
+        "heat": {
+          "likes": "attributes.likes-count",
+          "comments": "attributes.comments-count",
+          "bookmarks": "attributes.bookmarks-count",
+          "plays": "attributes.plays"
+        }
+      },
+      "note": "JSON:API，20 条/次。三连坑：Accept 必须 application/vnd.api+json（写 application/json 直接 406）；分页必须 page[limit]/page[offset]（写 limit/page 会 400 Invalid Page Object）；必须显式 sort=-published_at，不带会返回 2013 年的老文章。热度齐全（likes/comments/bookmarks/plays）。两处拿不到：① author 在 relationships.user，需要 include=user 再从 included 里 join，当前 adapter 不支持逐行 join；② cover/thumb 只是裸文件名（如 xxx-1920-1080.jpg），要 https://image.gcores.com/ 前缀才能成 URL，adapter 不能拼前缀，所以不映射 image，避免存半个链接。本条目替换 sources.json 里原来的机核 RSS（同一来源不重复抓）。"
+    },
+    {
+      "id": "indienova",
+      "name": "indienova 独立游戏",
+      "role": "media",
+      "region": "cn",
+      "type": "rss",
+      "url": "https://indienova.com/feed/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 120,
+      "headers": {},
+      "adapter": {},
+      "note": "⚠ RSS 必须带尾斜杠 /feed/ —— /feed（无斜杠）稳定 404，少了这个斜杠会误判成「该站没有 RSS」。10 条/次，量小，所以间隔给到 120 分钟。pubDate 带 +0800 是真实发布时间，整点发布（08:00/14:00）。有 dc:creator 作者。热度拿不到：slash:comments 10 条全是 0。它的 HTML 列表页（/indie-game-news/）有点赞/评论数，但整页没有发布时间（页面上那个 2026-10-23 11:42:33 藏在 HTML 注释里，是服务端渲染时刻，不是发布时间），已放弃不用。"
+    },
+    {
+      "id": "yystv",
+      "name": "游研社",
+      "role": "media",
+      "region": "cn",
+      "type": "rss",
+      "url": "https://www.yystv.cn/rss/feed",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "RSS 2.0，CDATA 包裹，带 pubDate 和摘要。国内少见的稳定 RSS。"
+    },
+    {
+      "id": "3dmgame",
+      "name": "3DM 游戏网",
+      "role": "media",
+      "region": "cn",
+      "type": "html",
+      "url": "https://www.3dmgame.com/news/",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 45,
+      "headers": {},
+      "adapter": {
+        "rowPattern": "<li[^>]*class=\"selectpost\"[^>]*>[\\s\\S]*?</li>",
+        "title": "<a[^>]*class=\"bt\"[^>]*>([\\s\\S]*?)</a>",
+        "link": "href=\"([^\"]+)\"",
+        "time": "<span class=\"time\">([\\s\\S]*?)</span>",
+        "image": "<img[^>]*(?:data-original|src)=\"([^\"]+)\""
+      },
+      "note": "时间精确到秒（YYYY-MM-DD HH:mm:ss），全组时效最准的源。一页约 20 条，分页是纯 URL：/news_all_2/、/news_all_3/ …，需要追量时可直接改 url 深翻。两个正则坑：① <a> 的属性顺序是 href 在前、class=\"bt\" 在后，正则写成 class 在前会抓到 0 条；② 缩略图用的是 data-original 懒加载属性而不是 src，只匹配 src 会全空。列表没有摘要；div.bq 里那个 <a> 是「所属游戏/栏目」标签不是作者。详情页 #Ct_total 有评论数但要 N+1，未纳入。"
+    },
+    {
+      "id": "chuapp",
+      "name": "触乐",
+      "role": "media",
+      "region": "cn",
+      "type": "html",
+      "url": "https://www.chuapp.com/",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {
+        "rowPattern": "<a[^>]*href=\"/article/\\d+\\.html\"[\\s\\S]*?</a>",
+        "title": "(<h2[^>]*>[\\s\\S]*?</h2>|<div class=\"lazyBg\">\\s*<h3[^>]*>[\\s\\S]*?</h3>)",
+        "link": "href=\"([^\"]+)\"",
+        "time": "Picture/(\\d{4}-\\d{2}-\\d{2})/",
+        "summary": "<p[^>]*>([\\s\\S]*?)</p>",
+        "image": "<img[^>]*src=\"([^\"]+)\""
+      },
+      "note": "24 条/次。标题分两种结构：多数条目在 <h2>，没有 h2 的旧条目在 <div class=\"lazyBg\"><h3> 里，所以 title 用「h2 优先、lazyBg>h3 兜底」的交替式。⚠ 千万别直接匹配 <h3>：作者名 h3 在 <div class=\"header\"> 里且常排在 h2 前面，直接匹配会把「王琳茜」「陈可安」当标题（实测 24 条里 10 条中招）。时间只能到天：列表页印的是 10.22 这种月日，完整年月日只存在于封面图路径 img.chuapp.com/.../Picture/YYYY-MM-DD/，因此 time 正则从图片路径抠日期，parseDate 解析成当天 00:00 UTC（= 08:00 CST）——日期是对的，时分没有意义。详情页有精确时间（div.author-time 的 data-time，unix 秒），但要逐条 N+1，本配置不做。"
+    },
+    {
+      "id": "gamelook",
+      "name": "GameLook 游戏大观",
+      "role": "media",
+      "region": "cn",
+      "type": "rss",
+      "url": "http://www.gamelook.com.cn/feed/",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "WordPress 标准 RSS 2.0，31 条/次，带 dc:creator 作者和 category 栏目，产业/商业视角的唯一来源。两个坑：① 只支持 http —— https 的 443 直接 connection refused，别改成 https；② /feed/ 偶发 502（nginx 回源失败，实测第一次 502、第三次才 200），靠 politeFetch 的 5xx 重试兜底，若持续失败可退到 http://www.gamelook.com.cn/?feed=rss2（它会 301 回 /feed/）。pubDate 是 GMT（+0000），parseDate 已按 +0000 正确换算成 +08:00，不要手工再减 8 小时。"
+    },
+    {
+      "id": "gamersky",
+      "name": "游民星空",
+      "role": "media",
+      "region": "cn",
+      "type": "html",
+      "url": "https://www.gamersky.com/news/",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 45,
+      "headers": {},
+      "adapter": {
+        "rowPattern": "<li[^>]*>\\s*<div class=\"tit\">[\\s\\S]*?</li>",
+        "title": "<a[^>]*class=\"tt\"[^>]*>([\\s\\S]*?)</a>",
+        "link": "href=\"([^\"]+)\"",
+        "time": "<div class=\"time\">([^<]*)</div>",
+        "summary": "<div class=\"txt\">([\\s\\S]*?)</div>",
+        "image": "<img[^>]*src=\"([^\"]+)\""
+      },
+      "note": "站内 RSS 已废（/rss/ 403、/rss.xml 404、/rss.aspx 404），只能扒 /news/。单页能出 176~178 条（页面把「今日推荐/单机电玩/NS/手游/网游/业界/硬件/科技」多个 tab 全部预渲染，li 结构一致），时间到分，是本组单次产出最大的源。⚠ 因为 tab 混排，结果【不是】时间倒序，入库/展示前必须按 publishedAt 重排。评论区是畅言（cy_comment + data-sid）JS 异步注入，HTML 里只有空 div，抓不到热度。分页走 contentpaging 的 PageList() JS，没有干净的 ?page= 入口，靠单页量即可。"
+    },
+    {
+      "id": "bilibili-niche",
+      "name": "B站 UP 主选题矿",
+      "role": "community",
+      "region": "cn",
+      "type": "bili",
+      "url": "https://api.bilibili.com/x/web-interface/wbi/search/type",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 180,
+      "headers": {},
+      "adapter": {
+        "keywords": [
+          "游戏开发",
+          "单机游戏",
+          "游戏机制",
+          "游戏科普",
+          "像素游戏",
+          "Steam游戏",
+          "硬核游戏",
+          "游戏策划",
+          "独立游戏",
+          "游戏美术",
+          "游戏定档",
+          "新游官宣",
+          "游戏开测"
+        ],
+        "days": 5,
+        "perKeyword": 8,
+        "minPlays": 50000,
+        "minDurationSec": 120,
+        "maxItems": 60
+      },
+      "note": "补「媒体没写、但 B 站几十万播放」的选题母矿：全站热门榜只覆盖前 100 条，垂类 10–50 万播放的视频进不来，而人工选题会的 A 级题恰恰在这里（如「化学滴定」「游戏开发者太把数学当回事」）。走 wbi 签名搜索，order=click + pubtime 时间窗，按播放量排序后按关键词取头部；要求关键词出现在标题/标签/UP 主名里，过滤 <2 分钟的搬运切片。tier 2：UP 主观点不是官方信源。判重走 bvid 归一化 URL。"
+    },
+    {
+      "id": "reddit_r_games",
+      "name": "Reddit r/games",
+      "role": "community",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.reddit.com/r/games/.rss",
+      "tier": 2,
+      "enabled": false,
+      "intervalMin": 60,
+      "headers": {
+        "User-Agent": "game-radar/0.1 (by tap-editor)",
+        "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8"
+      },
+      "adapter": {},
+      "note": "已停用（2026-11-26）：Reddit 对无登录访问全面关闭——.rss 返回 404、hot.json 403、old.reddit 302 跳登录。换 UA 无效，公共 redlib 镜像全部不可达。恢复方式：等 Reddit 放开或申请 OAuth（需注册 app + 走授权码流程）。"
+    },
+    {
+      "id": "xiaoheihe_home",
+      "name": "小黑盒社区",
+      "role": "community",
+      "region": "cn",
+      "type": "xiaoheihe",
+      "url": "https://www.xiaoheihe.cn/app/bbs/home",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 240,
+      "headers": {},
+      "adapter": {
+        "maxItems": 20
+      },
+      "note": "小黑盒的 web 接口要 _rnd 反爬 token（瑞数式，随前端发版失效），所以改走无头 Chrome 渲染 /app/bbs/home。需要本机或 CI 里有 Chrome（云端用 browser-actions/setup-chrome 装）。单次约 10 条。"
+    },
+    {
+      "id": "baidu-hot",
+      "name": "百度热搜",
+      "role": "community",
+      "region": "cn",
+      "type": "json",
+      "url": "https://top.baidu.com/api/board?platform=pc&tab=realtime",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 30,
+      "headers": {
+        "Referer": "https://top.baidu.com/"
+      },
+      "adapter": {
+        "path": "data.cards.0.content",
+        "urlTemplate": "https://www.baidu.com/s?wd={word}",
+        "map": {
+          "title": [
+            "query",
+            "word"
+          ],
+          "url": [
+            "url"
+          ],
+          "summary": [
+            "desc"
+          ],
+          "image": [
+            "img"
+          ]
+        },
+        "heat": {
+          "hot": "hotScore"
+        }
+      },
+      "note": "用 platform=pc 的 JSON 接口（platform=wise 那个没有 hotScore）。heat 取 hotScore（字符串 \"7903979\" 已被数字兜底转成 7903979，千万级）。item.url 是百度自家搜索跳转（rsv_dl=fyb_news），不是原文直链。desc 摘要质量高，很多时候能省一次正文抓取。"
+    },
+    {
+      "id": "bilibili-game-popular",
+      "name": "B站游戏分区热门",
+      "role": "community",
+      "region": "cn",
+      "type": "bili_rank",
+      "url": "https://api.bilibili.com/x/web-interface/popular",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {
+        "pages": 3,
+        "maxItems": 30,
+        "minDurationSec": 60
+      },
+      "note": "2026-12-02 新增。抓「全站热门」popular?ps=50 的前 3 页（wbi 签名，实时），只留 tname 属于游戏分区（单机/手机/网络/电子竞技/桌游棋牌/音游/GMV）的条目，实测 150 条里出 12–16 条游戏内容，带播放与评论数。⚠️ 不用 ranking/v2?rid=4：那个接口和 ranking/region?rid=4 都冻结在 2025-03-28~04-02 的快照（2026-10-23 与 2026-12-02 两次复核一致），抓了会静默污染时效。B站 UP 主视频是选题素材，统一 topicOnly。"
+    },
+    {
+      "id": "bilibili-ranking",
+      "name": "B站全站热门排行",
+      "role": "community",
+      "region": "cn",
+      "type": "json",
+      "url": "https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {
+        "Referer": "https://www.bilibili.com/v/popular/rank/all/",
+        "Origin": "https://www.bilibili.com",
+        "Cookie": "buvid3=E50C7143-D01C-B776-D8BF-A34B59FE6AC415020infoc"
+      },
+      "adapter": {
+        "path": "data.list",
+        "urlTemplate": "https://www.bilibili.com/video/{bvid}",
+        "map": {
+          "title": [
+            "title"
+          ],
+          "url": [],
+          "summary": [
+            "desc"
+          ],
+          "image": [
+            "pic"
+          ],
+          "publishedAt": [
+            "pubdate"
+          ],
+          "author": [
+            "owner.name"
+          ]
+        },
+        "heat": {
+          "views": "stat.view",
+          "danmaku": "stat.danmaku",
+          "likes": "stat.like",
+          "replies": "stat.reply"
+        }
+      },
+      "note": "必须带 buvid3，否则 code=-352（是风控不是 403）。这个 buvid3 是机器指纹不是登录态，可随时用公开接口 https://api.bilibili.com/x/frontend/finger/spi 的 data.b_3 换新。不需要 wbi 签名。100 条固定无分页，pubdate 是真实发布时间（跨度约 4 天，属于「近几日综合热门」）。榜单混有大量非游戏内容，游戏条目靠 tname 判断——这正是破圈信号。⚠️ 不用 rid=4（游戏区）：2026-10-23 复核仍是冻结快照（96 条全落在 2025-03-28~2025-04-02），会静默污染时效。"
+    },
+    {
+      "id": "douyin-hot",
+      "name": "抖音热点榜",
+      "role": "community",
+      "region": "cn",
+      "type": "json",
+      "url": "https://www.douyin.com/aweme/v1/web/hot/search/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&detail_list=1&source=6",
+      "tier": 1,
+      "enabled": false,
+      "intervalMin": 30,
+      "headers": {
+        "Referer": "https://www.douyin.com/"
+      },
+      "adapter": {
+        "path": "data.word_list",
+        "urlTemplate": "https://www.douyin.com/search/{word}",
+        "map": {
+          "title": [
+            "word"
+          ],
+          "url": [],
+          "publishedAt": [
+            "event_time"
+          ]
+        },
+        "heat": {
+          "hot": "hot_value",
+          "videos": "video_count",
+          "discussions": "discuss_video_count"
+        }
+      },
+      "note": "不需要 a_bogus/X-Bogus 签名，实测裸 GET 就 200。event_time 是榜单事件时间（本次 0.4~44.8h 前），是外部热榜里少数带真时间戳的。只有话题词没有原文链接，所以拼 douyin.com/search 搜索链接（/hot/{sentence_id} 是 SPA 空壳，别用）。trending_list 是另一套上升榜，这里没取。"
+    },
+    {
+      "id": "tieba-hottopic",
+      "name": "百度贴吧 热议话题榜",
+      "role": "community",
+      "region": "cn",
+      "type": "html",
+      "url": "https://tieba.baidu.com/hottopic/browse/topicList?res_type=1",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 45,
+      "headers": {
+        "Referer": "https://tieba.baidu.com/hottopic/browse/hottopic",
+        "X-Requested-With": "XMLHttpRequest"
+      },
+      "adapter": {
+        "rowPattern": "<li class=\"topic-top-item\">[\\s\\S]*?</li>",
+        "title": "class=\"topic-text\"[^>]*>([\\s\\S]*?)</a>",
+        "link": "href=\"([^\"]+)\"",
+        "summary": "topic-top-item-desc\">([\\s\\S]*?)</p>",
+        "image": "<img src=\"([^\"]+)\"",
+        "heat": {
+          "discuss": {
+            "pattern": "([\\d.]+)W",
+            "mult": 10000
+          }
+        }
+      },
+      "note": "贴吧热议话题。热度单位是 W（万），用 mult 换算成真实讨论数。链接靠 query 区分，依赖 extractRows 保留 query 的去重键。"
+    },
+    {
+      "id": "weibo-hotsearch",
+      "name": "微博热搜",
+      "role": "community",
+      "region": "cn",
+      "type": "json",
+      "url": "https://weibo.com/ajax/side/hotSearch",
+      "tier": 1,
+      "enabled": false,
+      "intervalMin": 30,
+      "headers": {
+        "Referer": "https://weibo.com/",
+        "Accept": "application/json, text/plain, */*"
+      },
+      "adapter": {
+        "path": "data.realtime",
+        "urlTemplate": "https://s.weibo.com/weibo?q={word}",
+        "map": {
+          "title": [
+            "word"
+          ],
+          "url": [],
+          "summary": [
+            "note"
+          ],
+          "image": [
+            "icon"
+          ]
+        },
+        "heat": {
+          "hot": "num",
+          "pos": "realpos"
+        }
+      },
+      "note": "无需 cookie，只要 Referer。只有话题词没有原文链接，拼 s.weibo.com 搜索链接（该搜索页无 cookie 常被踢到 passport，正文要另想办法）。rank 字段恒为 0，排序用 realpos。data.hotgovs 是政务要闻置顶，没取。无任何时间戳。"
+    },
+    {
+      "id": "zhihu-hot",
+      "name": "知乎热榜",
+      "role": "community",
+      "region": "cn",
+      "type": "json",
+      "url": "https://api.zhihu.com/topstory/hot-list?limit=50",
+      "tier": 1,
+      "enabled": true,
+      "intervalMin": 30,
+      "headers": {},
+      "adapter": {
+        "path": "data",
+        "map": {
+          "title": [
+            "target.title"
+          ],
+          "url": [],
+          "summary": [
+            "target.excerpt"
+          ],
+          "image": [
+            "children.0.thumbnail"
+          ],
+          "publishedAt": [
+            "target.created"
+          ]
+        },
+        "heat": {
+          "hot": "detail_text",
+          "answers": "target.answer_count",
+          "followers": "target.follower_count"
+        },
+        "urlTemplate": "https://www.zhihu.com/question/{target.url|lastPathSegment}"
+      },
+      "note": "走 api.zhihu.com 移动端接口，无需 cookie；www.zhihu.com 的 v3 接口要 z_c0（401）。⚠️ 链接由 target.url 尾段拼成 www.zhihu.com/question/<id>——target.id 是 JSON 数字，19 位超 2^53 会丢精度，必须用字符串里的 id。"
+    },
+    {
+      "id": "4gamer",
+      "name": "4Gamer.net",
+      "role": "overseas",
+      "region": "jp",
+      "type": "rss",
+      "url": "https://www.4gamer.net/rss/index.xml",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "日本一手游戏资讯，RSS 1.0（rdf:RDF 包 item，parseFeed 通吃），100 条/次，dc:date 是 ISO+09:00。日文标题要过 translate.ts 翻成中文（region=jp → lang=ja）。"
+    },
+    {
+      "id": "dexerto",
+      "name": "Dexerto Gaming",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.dexerto.com/gaming/feed/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-02 实测 50 条/次，302 到 /feed/category/gaming/（等价）。内容正是「欧美主播翻车、玩家神人操作、社区荒诞事件」，feed 里就带着这类标题。判断偏娱乐向，适合 quirk/reach 高的选题。"
+    },
+    {
+      "id": "eurogamer",
+      "name": "Eurogamer",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.eurogamer.net/feed",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "单次 100 条，一天的量一次给够。带 dc:creator / category / media:content 图片。"
+    },
+    {
+      "id": "gamesindustry",
+      "name": "GamesIndustry.biz",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.gamesindustry.biz/feed",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 120,
+      "headers": {},
+      "adapter": {},
+      "note": "行业/商业向（并购、财报、人事、发行协议）。游戏本身信息少，但对「某发行商在找亚洲发行」「某 IP 易主」这类引进业务线索价值高。"
+    },
+    {
+      "id": "gematsu",
+      "name": "Gematsu",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.gematsu.com/feed",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 45,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-03 实测 200 / 34KB / 20 条，parseFeed 20/20，标题时间首图齐全、无需 adapter。内容正是海外首曝、Steam 页面开放、定档与移植（「Kuro Games announces…」「Zaleste delayed to 2027」）。注意 feed 只给 20 条≈一整天发稿量，间隔必须 ≤60 分钟，这里取 45。"
+    },
+    {
+      "id": "ign",
+      "name": "IGN",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://feeds.ign.com/ign/all",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "302 到 www.ign.com/rss/articles/feed（等价），单次 20 条；有 atom:next 可翻页 ?start=20&count=20。description 为空，摘要在 content:encoded 里。"
+    },
+    {
+      "id": "insider_gaming",
+      "name": "Insider Gaming",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://insider-gaming.com/feed/",
+      "tier": 2,
+      "enabled": false,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-02 实测全部 403（Cloudflare 挑战页，4554B HTML）：/feed/、/?feed=rss2、/wp-json/wp/v2/posts、sitemap 一样拦，换 UA/Feedly UA 都无效。属于站点级 bot 管理，不是我们能靠请求头绕过的，按「不硬写反爬」原则先停用。若哪天 CI 也能验证可访问，再改 enabled=true 并复核条目质量。"
+    },
+    {
+      "id": "pcgamer",
+      "name": "PC Gamer",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.pcgamer.com/rss/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 120,
+      "headers": {},
+      "adapter": {},
+      "note": "全文 feed，单次约 5MB（正文全塞 content:encoded），注意带宽；间隔放宽到 120 分钟。"
+    },
+    {
+      "id": "rps",
+      "name": "Rock Paper Shotgun",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.rockpapershotgun.com/feed",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 90,
+      "headers": {},
+      "adapter": {},
+      "note": "单次 100 条。PC/独立游戏口味，对「值得引进的独立游戏」线索有用。"
+    }
+  ]
+}

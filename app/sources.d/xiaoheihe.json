@@ -1,0 +1,20 @@
+{
+  "sources": [
+    {
+      "id": "xiaoheihe_home",
+      "name": "小黑盒社区",
+      "role": "community",
+      "region": "cn",
+      "type": "xiaoheihe",
+      "url": "https://www.xiaoheihe.cn/app/bbs/home",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 240,
+      "headers": {},
+      "note": "小黑盒的 web 接口要 _rnd 反爬 token（瑞数式，随前端发版失效），所以改走无头 Chrome 渲染 /app/bbs/home。需要本机或 CI 里有 Chrome（云端用 browser-actions/setup-chrome 装）。单次约 10 条。",
+      "adapter": {
+        "maxItems": 20
+      }
+    }
+  ]
+}

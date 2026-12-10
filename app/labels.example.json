@@ -1,0 +1,26 @@
+{
+  "_说明": [
+    "这是权重校准的样本模板。复制成 app/labels.json 再改成你自己的判断。",
+    "label 只有两种：good = 我认为今天该看它；bad = 我认为不该看。",
+    "dims 里的数值都归一化到 0–1，键名要和 dims 数组一致。",
+    "重点游戏的三池用的是这些维度：",
+    "  volume 体量（评价数越多越大，对数刻度）",
+    "  word   口碑（好评率，70% 以上才有分）",
+    "  bili   国内热度（B站近 14 天播放中位数）",
+    "  media  媒体/策展背书（几家垂媒或名单提到）",
+    "  grow   涨速（7 天评价数增幅；没有快照就填 0）",
+    "样本至少 8 条、建议 30 条，且必须同时有 good 和 bad，否则机器没法比较。"
+  ],
+  "radar": "game",
+  "dims": ["volume", "word", "bili", "media", "grow"],
+  "items": [
+    { "name": "示例·小体量首发爆口碑", "dims": { "volume": 0.35, "word": 0.95, "bili": 0.2, "media": 0.2, "grow": 0.8 }, "label": "good" },
+    { "name": "示例·未发售但国内已在聊", "dims": { "volume": 0.05, "word": 0.5, "bili": 0.7, "media": 0.6, "grow": 0.0 }, "label": "good" },
+    { "name": "示例·老游戏被媒体旧事重提", "dims": { "volume": 0.9, "word": 0.9, "bili": 0.8, "media": 0.8, "grow": 0.0 }, "label": "bad" },
+    { "name": "示例·只有商店页、无人讨论", "dims": { "volume": 0.0, "word": 0.0, "bili": 0.0, "media": 0.0, "grow": 0.0 }, "label": "bad" },
+    { "name": "示例·3A 新作但拿不到代理", "dims": { "volume": 0.95, "word": 0.9, "bili": 0.9, "media": 0.9, "grow": 0.1 }, "label": "bad" },
+    { "name": "示例·小众品类但好评如潮", "dims": { "volume": 0.25, "word": 0.98, "bili": 0.1, "media": 0.1, "grow": 0.6 }, "label": "good" },
+    { "name": "示例·销量不错但口碑崩", "dims": { "volume": 0.7, "word": 0.1, "bili": 0.5, "media": 0.3, "grow": 0.4 }, "label": "bad" },
+    { "name": "示例·上线两个月开始起量", "dims": { "volume": 0.45, "word": 0.8, "bili": 0.4, "media": 0.2, "grow": 0.9 }, "label": "good" }
+  ]
+}

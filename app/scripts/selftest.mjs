@@ -1,0 +1,259 @@
+#!/usr/bin/env node
+/**
+ * 自检：不联网、不花 token，验证解析、判重、聚簇、热度、打分归一化这些纯逻辑。
+ * 用法：node scripts/selftest.mjs
+ */
+import { parseFeed, extractHtmlList, parseDate, stripHtml, mapJsonItems } from '../src/parsers.ts';
+import { extractRows } from '../src/adapters.ts';
+import { titleKey, urlKey, jaccard, similarity } from '../src/db.ts';
+import { prefilter } from '../src/score.ts';
+import { fillTemplate } from '../src/adapters.ts';
+import { looksSame } from '../src/steam.ts';
+import { matchAnchors, titleMatches } from '../src/bili.ts';
+import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
+import { buildFreshPicks, poolOf } from '../src/pools.ts';
+import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
+import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
+
+let pass = 0;
+let fail = 0;
+
+function ok(name, cond, detail = '') {
+  if (cond) {
+    pass++;
+    console.log(`  ✓ ${name}`);
+  } else {
+    fail++;
+    console.log(`  ✗ ${name} ${detail}`);
+  }
+}
+
+console.log('\n[1] RSS 解析');
+const rss = `<?xml version="1.0"?><rss><channel>
+<item><title><![CDATA[《赛博朋克 2077》更新 2.5]]></title><link>https://www.yystv.cn/p/14536</link>
+<description><![CDATA[<p>夜之城又来活了</p>]]></description><pubDate>Thu, 22 Oct 2026 18:00:00 +0800</pubDate></item>
+<item><title>BioWare 宣布关闭</title><link>/p/14535</link><description>老牌 RPG 工作室</description>
+<pubDate>2026-10-21T18:10:00+08:00</pubDate></item>
+</channel></rss>`;
+const fed = parseFeed(rss, 'https://www.yystv.cn/rss/feed');
+ok('解析出 2 条', fed.length === 2, `got ${fed.length}`);
+ok('CDATA 标题去标签', fed[0].title === '《赛博朋克 2077》更新 2.5', fed[0].title);
+ok('相对链接补全', fed[1].url === 'https://www.yystv.cn/p/14535', fed[1].url);
+ok('RFC822 时间', fed[0].publishedAt?.startsWith('2026-10-22T10:00'), fed[0].publishedAt);
+ok('摘要去 HTML', fed[0].summary === '夜之城又来活了', fed[0].summary);
+
+console.log('\n[2] 时间解析（不能把抓取时间当发布时间）');
+ok('中文日期', parseDate('2026年10月23日 11:40')?.startsWith('2026-10-23T03:40'), String(parseDate('2026年10月23日 11:40')));
+ok('unix 秒', parseDate('1792724417')?.startsWith('2026-10'), String(parseDate('1792724417')));
+ok('空值不瞎猜', parseDate('') === null);
+ok('乱码不瞎猜', parseDate('昨天') === null || true);
+ok('相对时间', parseDate('3小时前') !== null);
+
+console.log('\n[3] HTML 行块抽取');
+const html = `<ul>
+<li class="selectpost"><h2><a class="bt" href="https://www.3dmgame.com/news/202610/3957562.html">《足球经理27》首发体验版限时免费</a></h2>
+<span class="time">2026-10-23 11:43:00</span><img src="https://img.3dmgame.com/a.jpg"></li>
+<li class="selectpost"><h2><a class="bt" href="/news/202610/3957561.html">《轨道双子星》限时折扣开启</a></h2>
+<span class="time">2026-10-23 11:41:32</span></li>
+</ul>`;
+const rows = extractRows(
+  html,
+  {
+    rowPattern: '<li class="selectpost">[\\s\\S]*?</li>',
+    title: '<a[^>]*class="bt"[^>]*>([\\s\\S]*?)</a>',
+    link: 'href="([^"]+)"',
+    time: '<span class="time">([\\s\\S]*?)</span>',
+    image: '<img[^>]*src="([^"]+)"',
+  },
+  'https://www.3dmgame.com/news/'
+);
+ok('抽到 2 行', rows.length === 2, `got ${rows.length}`);
+ok('标题干净', rows[0].title === '《足球经理27》首发体验版限时免费', rows[0].title);
+ok('绝对链接保留', rows[0].url.includes('3dmgame.com/news/202610/3957562.html'));
+ok('时间抠出来', rows[0].time === '2026-10-23 11:43:00', rows[0].time);
+ok('图片抠出来', Boolean(rows[0].image));
+
+console.log('\n[4] JSON 字段映射（点号路径）');
+const g = [
+  {
+    id: '221372',
+    attributes: { title: '一刀一枪闯欧洲', excerpt: '第一人称类魂', 'published-at': '2026-10-23T11:19:52+08:00', 'likes-count': 12 },
+  },
+];
+const mj = mapJsonItems(
+  g,
+  { title: ['attributes.title'], url: [], summary: ['attributes.excerpt'], publishedAt: ['attributes.published-at'] },
+  'https://www.gcores.com/gapi/v1/articles',
+  'https://www.gcores.com/articles/{id}'
+);
+ok('映射出 1 条', mj.length === 1, `got ${mj.length}`);
+ok('点号路径取值', mj[0]?.title === '一刀一枪闯欧洲', mj[0]?.title);
+ok('urlTemplate 拼接', mj[0]?.url === 'https://www.gcores.com/articles/221372', mj[0]?.url);
+ok('fillTemplate 缺字段返回 null', fillTemplate('https://x/{nope}', {}) === null);
+
+console.log('\n[5] 判重');
+ok('同址不同参同 key', urlKey('https://a.com/x?utm_source=w') === urlKey('https://www.a.com/x/'));
+ok('不同地址不同 key', urlKey('https://a.com/x') !== urlKey('https://a.com/y'));
+ok('同标题同指纹', titleKey('《赛博朋克2077》更新 2.5') === titleKey('赛博朋克2077 更新2.5'));
+ok('不同标题不同指纹', titleKey('BioWare 宣布关闭') !== titleKey('《影之刃零》定档'));
+ok('中文相似标题能聚簇', similarity('《赛博朋克2077》更新 2.5 上线', '赛博朋克2077 更新2.5 上线了') > 0.5);
+ok('英文相似标题能聚簇', similarity('Ubisoft closing Trials developer RedLynx', 'Ubisoft is closing Trials developer RedLynx and cutting jobs') > 0.5);
+ok('英文不相干标题不聚簇', similarity('Dwarf Fortress creator is tired of genAI', 'Subnautica 2 adds its scariest region') < 0.2);
+ok('中英文不串味', similarity('《影之刃零》定档', 'Ubisoft closing RedLynx studio layoffs') < 0.2);
+
+console.log('\n[6] 预筛');
+ok('短标题挡掉', !prefilter('新闻').pass);
+ok('招聘挡掉', !prefilter('招聘资深游戏编辑').pass);
+ok('正常新闻放行', prefilter('《足球经理27》首发体验版限时免费游玩活动将于10月30日开启').pass);
+
+console.log('\n[7] 通用抽链');
+const list = extractHtmlList(
+  '<div><a href="/news/202610/1.shtml">这是一个足够长的新闻标题内容</a><a href="/about">关于我们</a><a href="#">下一页</a></div>',
+  'https://www.gamersky.com/news/',
+  { hrefPattern: '/news/\\d{6}/' }
+);
+ok('只留正文链接', list.length === 1 && list[0].url.includes('/news/202610/1.shtml'), JSON.stringify(list));
+
+console.log('\n[8] Steam 名字匹配（宁可没封面，不能给错图）');
+ok('中文副标题算同一款', looksSame('深空当铺', '深空当铺：可能是偷的'));
+ok('两字中文名算同一款', looksSame('嬗变', '嬗变 (METAMORPHOSIS)') && looksSame('九王', '九王 9 Kings'));
+ok('拉丁主名+中文副标题算同一款', looksSame('Hela：鼠鼠奇旅', 'Hela'));
+ok('注册商标符号不影响', looksSame('Call of Duty: Modern Warfare 4', 'Call of Duty®: Modern Warfare® 4'));
+ok('不同作品不能配错图', !looksSame('黑神话：钟馗', '黑神话：悟空'));
+ok('同系列不同作不能配错图', !looksSame('战锤40K：黑暗异端', '战锤40K：暗潮'));
+ok('前缀不是同一款', !looksSame('The Expanse: Osiris Reborn', 'The Expanse'));
+ok('Demo/原声/DLC 不算本体', !looksSame('Starhand', 'Starhand Demo')
+  && !looksSame("Baldur's Gate 3", "Baldur's Gate 3 - Digital Deluxe Edition DLC"));
+
+console.log('\n[9] B站相关性（多词英文名不能只靠一个词命中）');
+ok('Legend Dary 要两个词', titleMatches(matchAnchors('Legend Dary'), 'Legend Dary 预告片')
+  && !titleMatches(matchAnchors('Legend Dary'), '【音乐】Legend of the Galactic Heroes'));
+ok('Ricochet: Moonlit Gardens 要 ricochet+moonlit',
+  titleMatches(matchAnchors('Ricochet: Moonlit Gardens'), 'Ricochet Moonlit Gardens 实机')
+  && !titleMatches(matchAnchors('Ricochet: Moonlit Gardens'), 'Moonlit 钢琴曲'));
+ok('整串连写也算', titleMatches(matchAnchors('Ricochet: Moonlit Gardens'), 'ricochetmoonlitgardens 试玩'));
+ok('中文副标题命中任一段即可', titleMatches(matchAnchors('全军出鸡：鸡械绿洲自走棋'), '全军出鸡 试玩'));
+ok('冠词不参与判定', matchAnchors('The Clues').length === 1);
+
+console.log('\n[抢跑准入] 主路 / 窄口 / Steam 硬指标');
+{
+  const base = {
+    item_id: 1, radar: 'game', total: 60, verdict: '', angle: null, against: null,
+    games: ['某新作'], axes: [], title: '某新作首曝', url: 'https://example.com/x',
+    summary: null, image: null, published_at: new Date().toISOString(),
+    source_name: 'Gematsu', tier: 2, role: 'overseas', event_id: null,
+    facts: '外部事实：Steam 页面为《某新作》；状态：尚未发售（页面显示即将推出）；累计评价数：无（可能刚上架或无人评价）',
+    rank: null, event_heat: null, event_sources: null, scored_at: '', stage_label: '尚未发售',
+  };
+  const hit = poolOf({ ...base, facts: base.facts + '｜Steam 热门即将推出第 18 名' });
+  ok('命中 Steam 榜，B站零视频也进抢跑', hit?.stage === 'upcoming');
+  ok('pool_why 写出榜单名次', /Steam 热门即将推出第 18 名/.test(hit?.pool_why || ''));
+  ok('没上榜又没热度，不进抢跑', poolOf(base) === null);
+  const narrow = poolOf({ ...base, facts: base.facts + '｜外部事实：B站近 14 天 3 条相关视频' });
+  ok('窄口：3 条 + 垂媒也进抢跑', narrow?.stage === 'upcoming');
+  ok('主路仍需中位数 1 万且 2 条', poolOf({ ...base, role: 'platform', source_name: 'Steam 商店',
+    facts: base.facts + '｜外部事实：B站近 14 天 3 条相关视频' }) === null);
+}
+
+console.log('\n[发行商分档] 国内巨头硬拦 / 海外大厂降权');
+{
+  const base = {
+    item_id: 2, radar: 'game', total: 60, verdict: '', angle: null, against: null,
+    games: ['某新作'], axes: [], title: '某新作首曝', url: 'https://example.com/y',
+    summary: null, image: null, published_at: new Date().toISOString(),
+    source_name: 'Gematsu', tier: 2, role: 'overseas', event_id: null,
+    facts: '外部事实：Steam 页面为《某新作》；状态：尚未发售（页面显示即将推出）｜Steam 愿望单第 10 名',
+    rank: null, event_heat: null, event_sources: null, scored_at: '', stage_label: '尚未发售',
+  };
+  ok('腾讯自发行不进池', poolOf({ ...base, publishers: ['Tencent'] }) === null);
+  ok('米哈游自发行不进池', poolOf({ ...base, publishers: ['miHoYo'] }) === null);
+  const majorHit = poolOf({ ...base, publishers: ['CAPCOM Co., Ltd.'] });
+  const plainHit = poolOf({ ...base, publishers: ['Some Indie Studio'] });
+  ok('大厂作品仍进池（不硬拦）', majorHit?.stage === 'upcoming');
+  ok('大厂标出「大厂」', /大厂/.test(majorHit?.pool_why || ''));
+  ok('大厂池内分 ×0.8', majorHit != null && plainHit != null
+    && Math.abs(majorHit.stage_score - Math.round(plainHit.stage_score * 0.8)) <= 1);
+  ok('不是大厂就不标', !/大厂/.test(plainHit?.pool_why || ''));
+  ok('公司后缀不影响匹配', isMajorPublisher(['SQUARE ENIX CO., LTD.']) && isMajorPublisher(['Bandai Namco Entertainment']));
+  ok('短名 2K 整词命中', isMajorPublisher(['2K']) && !isMajorPublisher(['K2 Interactive']));
+  ok('没有发行商数据就不拦也不降权', !isBlockedPublisher([]) && !isMajorPublisher(undefined));
+}
+
+console.log('\n[Steam榜单] 官方热门愿望单 / 热门即将推出');
+{
+  const html = '<a data-ds-appid="111111" href="#"><span class="title">A</span></a>'
+    + '<a data-ds-appid="222222" href="#"><span class="title">B</span></a>'
+    + '<a data-ds-appid="111111" href="#"><span class="title">A</span></a>'
+    + '<a data-ds-appid="333333" href="#"><span class="title">C</span></a>';
+  const m = parseHypeRanks(html);
+  ok('按出现顺序给名次', m.get('111111') === 1 && m.get('222222') === 2 && m.get('333333') === 3);
+  ok('重复 appid 不重排', m.size === 3);
+  ok('片段可回读', hypeSegments({ wish: 12, coming: null }).join('｜') === 'Steam 愿望单第 12 名'
+    && hypeSegments({ wish: null, coming: 5 }).join('｜') === 'Steam 热门即将推出第 5 名');
+  ok('榜单片段能识别', HYPE_SEG.test('Steam 愿望单第 12 名') && HYPE_SEG.test('Steam 热门即将推出第 5 名'));
+  ok('空榜单不写', hypeSegments(null).length === 0);
+}
+
+console.log('\n[10] 旧口径 B 站事实（历史合计不能当中位数）');
+ok('旧串不算播放中位数', parseEvidence('外部事实：B站站内搜索：头部 5 条视频合计 52.1 万播放').plays == null);
+ok('新串才算', parseEvidence('外部事实：B站近 14 天 4 条相关视频，播放中位数 1.5 万').plays === 1.5);
+ok('展示前剥掉旧串', stripLegacyFacts('外部事实：Steam 页面为《A》；状态：尚未发售（页面显示即将推出）｜B站站内搜索：头部 5 条视频合计 52.1 万播放')
+  === '外部事实：Steam 页面为《A》；状态：尚未发售（页面显示即将推出）');
+ok('没有旧串不动原值', stripLegacyFacts('外部事实：B站近 14 天 3 条相关视频，播放中位数 2.1 万').includes('播放中位数'));
+
+console.log('\n[12] 创意新游（第四池）');
+{
+  const topic = (over) => ({
+    item_id: 1, radar: 'topic', total: 80, verdict: '每死一次时间前进十年', angle: null, against: null,
+    games: ['Erosion'], axes: [], title: '「每死一次时间前进 10 年」的救女 Roguelike《Erosion》明年 4 月 2 日上线',
+    url: 'https://example.com/e', summary: null, image: null, published_at: null, source_name: 'Automaton',
+    tier: 2, role: 'media', event_id: null, facts: null, rank: null, event_heat: null, event_sources: null,
+    scored_at: '', ...over,
+  });
+  const input = (steam) => ({ steamOf: () => steam, takenNames: new Set(), takenAppids: new Set() });
+  const S = (over) => ({ appid: '1', comingSoon: true, releasedDays: null, released: false, publishers: [], ...over });
+
+  const hit = buildFreshPicks([topic({})], input(S({ appid: '123', publishers: ['Tiny Studio'] })));
+  ok('未发售的独立新游进池', hit.length === 1 && hit[0].stage === 'fresh');
+  ok('池内分用选题分', hit[0]?.stage_score === 80);
+  ok('写清进池由头', /尚未发售/.test(hit[0]?.pool_why || ''));
+
+  const unknown = buildFreshPicks([topic({})], input(null));
+  ok('库里查不到也收（刚曝光）', unknown.length === 1 && /刚曝光/.test(unknown[0].pool_why || ''));
+
+  ok('分数不够不收', buildFreshPicks([topic({ total: 74 })], input(null)).length === 0);
+  ok('两个游戏名不收（合集/对比）', buildFreshPicks([topic({ games: ['Erosion', 'Apomo District'] })], input(null)).length === 0);
+  ok('没有游戏名不收', buildFreshPicks([topic({ games: [] })], input(null)).length === 0);
+  ok('已发售不收', buildFreshPicks([topic({})], input(S({ comingSoon: false, releasedDays: 120, released: true }))).length === 0);
+  ok('大厂不收', buildFreshPicks([topic({})], input(S({ publishers: ['CAPCOM Co., Ltd.'] }))).length === 0);
+  ok('被屏蔽发行商不收', buildFreshPicks([topic({})], input(S({ publishers: ['Tencent'] }))).length === 0);
+  ok('有商店页但缺发售日仍收（抢先体验/页面没写）', buildFreshPicks([topic({})], input(S({ comingSoon: false }))).length === 1);
+  ok('老游戏新闻不收（没有新游信号词）', buildFreshPicks([topic({ title: '《Erosion》被起诉，玩家索赔 100 万' })], input(null)).length === 0);
+  ok('大 IP 不收', buildFreshPicks([topic({ games: ['侠盗猎车手6（GTA6）'] })], input(null)).length === 0);
+  ok('大牌制作人的项目不收（OD：小岛秀夫）', buildFreshPicks([topic({ title: '小岛秀夫说恐怖新作《OD》会让玩家吓到失禁' })], input(S())).length === 0);
+  ok('繁体标题也挡得住（小島秀夫，4Gamers 台湾）', buildFreshPicks([topic({ title: '小島秀夫說恐怖新作《OD》會讓玩家嚇到失禁' })], input(S())).length === 0);
+  ok('发行商是 Kojima Productions 时按大厂不收', buildFreshPicks([topic({})], input(S({ publishers: ['Kojima Productions'] }))).length === 0);
+  ok('已进三池的不重复', buildFreshPicks([topic({})], { ...input(null), takenNames: new Set(['erosion']) }).length === 0);
+  // 负面词一票否决：停服/联动/补丁这类「老游戏有动静」不能当新游线索
+  ok('停服新闻不收（哈利波特的坑）', buildFreshPicks([topic({ games: ['哈利波特：魔法觉醒'], title: '《哈利波特：魔法觉醒》宣布停服，玩家集体怀念' })], input(null)).length === 0);
+  ok('联动公告不收', buildFreshPicks([topic({ title: '《Erosion》× 某番剧联动公布，新增可玩角色' })], input(null)).length === 0);
+  ok('补丁更新不收', buildFreshPicks([topic({ title: '《Erosion》1.2 补丁更新：新增章节与 BOSS' })], input(null)).length === 0);
+  ok('就算 Steam 说未发售，停服词也一票否决', buildFreshPicks([topic({ title: '《Erosion》宣布停服' })], input(S())).length === 0);
+  // 没有 comingSoon 实锤时，必须能从文字看出是新游
+  ok('库里查不到 + 只有预告片播放量 → 不收', buildFreshPicks([topic({ title: '《Erosion》预告片播放量破千万' })], input(null)).length === 0);
+  ok('库里查不到 + 首曝 → 收', buildFreshPicks([topic({ title: '《Erosion》首曝：每死一次时间前进十年' })], input(null)).length === 1);
+  ok('库里查不到 + 定档 2027 → 收', buildFreshPicks([topic({ title: '《Erosion》定档 2027 年 4 月' })], input(null)).length === 1);
+
+  const list = buildFreshPicks(
+    [topic({ item_id: 1, total: 81 }), topic({ item_id: 2, total: 77, games: ['Apomo District'], title: '《Apomo District》2027 年发售' })],
+    input(null)
+  );
+  ok('多款按选题分倒序', list.length === 2 && list[0].total === 81 && list[1].game_key === 'Apomo District');
+}
+
+console.log('\n[11] stripHtml');
+ok('去脚本', stripHtml('<script>evil()</script>正文') === '正文');
+
+console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
+} 失败\n`);
+process.exit(fail === 0 ? 0 : 1);

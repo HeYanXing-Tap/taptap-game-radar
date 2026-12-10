@@ -1,0 +1,49 @@
+name: 新增 / 失效信源
+description: 申请接入一个新信源，或报告某个源抓不到内容
+title: "[信源] "
+labels: ["信源"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        加信源大多不用改代码：在 `app/sources.d/` 里加一个 json，然后跑 `npm run merge` 和 `npm run sources`。
+        先确认这个源能直接拿到 RSS / JSON 列表，并且**有发布日期**——没有日期的源进不了「今日」，只能当背景库。
+  - type: input
+    id: url
+    attributes:
+      label: 信源地址
+      description: RSS / JSON 接口地址，或列表页地址
+      placeholder: "https://example.com/feed/"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 信源类型
+      options:
+        - 新增信源
+        - 源失效 / 抓不到
+        - 内容质量变差（灌水、只剩转载）
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: 建议分级
+      description: 一手=编辑部自己发的稿；准一手=垂直媒体；二手=聚合/转载
+      options: ["一手 (tier 3)", "准一手 (tier 2)", "二手 (tier 1)", "不确定"]
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么值得加
+      description: 这个源能补上现在缺的哪类内容？举两条最近的例子最好
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: 抓两条样例
+      description: 贴两条标题 + 链接 + 日期，确认字段能用
+      render: text

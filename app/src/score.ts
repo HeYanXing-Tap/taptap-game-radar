@@ -1,0 +1,211 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { APP_ROOT, THRESHOLDS, llmConfig } from './config.ts';
+import { chatJson } from './llm.ts';
+import type { AxisScore, ItemScore, Radar } from './types.ts';
+
+const PROMPT_DIR = join(APP_ROOT, 'src', 'prompts');
+const promptCache = new Map<string, string>();
+
+function prompt(name: string): string {
+  const hit = promptCache.get(name);
+  if (hit) return hit;
+  const text = readFileSync(join(PROMPT_DIR, name), 'utf8');
+  promptCache.set(name, text);
+  return text;
+}
+
+/** 与 prompts/radar-*.md 里写的权重保持一致。改提示词时请同步改这里。 */
+const WEIGHTS: Record<Radar, Record<string, number>> = {
+  topic: { quirk: 0.25, reach: 0.3, window: 0.2, craft: 0.15, fit: 0.1 },
+  game: { quality: 0.3, category: 0.2, business: 0.25, momentum: 0.15, landing: 0.1 },
+};
+
+const AXIS_KEYS: Record<Radar, string[]> = {
+  topic: ['quirk', 'reach', 'window', 'craft', 'fit'],
+  game: ['quality', 'category', 'business', 'momentum', 'landing'],
+};
+
+export interface ScoreInput {
+  title: string;
+  summary?: string | null;
+  url: string;
+  sourceName: string;
+  tier: number;
+  role: string;
+  publishedAt?: string | null;
+  heat?: Record<string, number> | null;
+  /** 补充的正文（摘要太短时抓的） */
+  body?: string | null;
+  /** Steam 外部事实（重点游戏雷达用）：发售日、已上线天数、评价数 */
+  facts?: string | null;
+  /** 这条是不是 Steam 商店页（我们只拿到官方简介，没有正文、没有评价）。 */
+  storePage?: boolean;
+}
+
+function itemBlock(input: ScoreInput): string {
+  const parts: string[] = [];
+  parts.push(`来源：${input.sourceName}（${input.role}，${input.tier} 级信源）`);
+  if (input.publishedAt) {
+    const hours = Math.max(0, Math.round((Date.now() - new Date(input.publishedAt).getTime()) / 3_600_000));
+    parts.push(`发布时间：${input.publishedAt}（约 ${hours} 小时前）`);
+  }
+  if (input.heat && Object.keys(input.heat).length) {
+    parts.push(`热度字段：${JSON.stringify(input.heat)}`);
+  }
+  if (input.facts) parts.push(input.facts);
+  parts.push(`标题：${input.title}`);
+  const text = (input.body || input.summary || '').replace(/\s+/g, ' ').trim();
+  if (text) parts.push(`正文/摘要：${text.slice(0, 1500)}`);
+  parts.push(`链接：${input.url}`);
+  return parts.join('\n');
+}
+
+interface RawParsed {
+  total?: number;
+  axes?: AxisScore[];
+  verdict?: string;
+  angle?: string;
+  against?: string;
+  games?: string[];
+}
+
+/** 不信任模型给的总分：按权重自己算，防止模型算错或抬分。 */
+function recompute(radar: Radar, axes: AxisScore[]): number {
+  const w = WEIGHTS[radar];
+  let sum = 0;
+  let wsum = 0;
+  for (const k of AXIS_KEYS[radar]) {
+    const a = axes.find((x) => x.key === k);
+    const s = a ? Math.min(5, Math.max(1, Number(a.score) || 1)) : 1;
+    sum += s * w[k];
+    wsum += w[k];
+  }
+  return Math.round((sum / wsum) * 20);
+}
+
+/** 总分到这条线以上，也要独立再打一遍。 */
+const HIGH_SCORE_RECHECK = 82;
+
+/** 结论行是「事实速览」，不是状态清单：零值（评价 0 条）和缺失（无开发组信息）都该删掉。 */
+function pruneVerdict(v: string): string {
+  const cleaned = v.replace(/^(为什么值得看一眼|值得看一眼的事实|值得看一眼|结论|一句话结论)\s*[：:]\s*/, '');
+  const drop = /评价\s*0\s*条|暂无|无[\u4e00-\u9fa5]{0,6}(信息|数据|履历|评测|评价)|未披露|未标注|未公布|未知|0\s*万播放|0\s*播放|几乎没人拍/;
+  const parts = cleaned.split(/[；;]/).map((x) => x.trim()).filter((x) => x && !drop.test(x));
+  const out = parts.join('；');
+  return out || cleaned;
+}
+
+export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemScore | null> {
+  const cfg = llmConfig();
+  const system = prompt(radar === 'topic' ? 'radar-topic.md' : 'radar-game.md');
+  const user = `请按你的评分标准给下面这条内容打分。\n\n---\n${itemBlock(input)}\n---`;
+
+  const model = cfg.model;
+  // 重点游戏的排序已经不看模型总分（三池用客观证据分），所以这类条目只值一次调用：
+  // 直接把预算给到 2400，避免「1600 被截断 → 再补一次 3200」等于每条打两遍。
+  const firstBudget = radar === 'game' ? 2400 : 1600;
+  let first = await chatJson<RawParsed>(user, { system, model, temperature: 0.2, maxTokens: firstBudget });
+  // flash 档模型的推理有时候会把输出预算吃光，JSON 被截断。
+  // 这类失败只是「话没说完」，不是判断错误，给一次更大的预算重试比直接丢掉划算。
+  if (!first || !Array.isArray(first.axes)) {
+    first = await chatJson<RawParsed>(user, { system, model, temperature: 0.2, maxTokens: 3200 });
+  }
+  if (!first || !Array.isArray(first.axes)) return null;
+
+  let axes: AxisScore[] = first.axes
+    .filter((a) => a && typeof a.key === 'string')
+    .map((a) => ({ key: a.key, score: Number(a.score) || 1, why: String(a.why ?? '').slice(0, 120) }));
+
+  let total = recompute(radar, axes);
+
+  // AIHOT 的双打分精神：分数贴着门槛时再打一次，取均值降低随机性。
+  // 这里不做无脑两遍，只在「可能改变结论」的区间复检，省 token。
+  // 重点游戏不打第二遍：它的排序看客观证据分，模型总分只用来记录，重打没有收益。
+  const threshold = THRESHOLDS[radar][(input.tier >= 1 && input.tier <= 3 ? input.tier : 1) as 1 | 2 | 3];
+  // 复检两个区间：①贴着门槛（结论会翻）②总分很高（编辑当天真会动手）。
+  // 高分区不打第二遍是个漏洞——低分误判只是沉底没人看，高分误判会让人白跑一趟。
+  if (radar === 'topic' && (Math.abs(total - threshold) <= 8 || total >= HIGH_SCORE_RECHECK)) {
+    const second = await chatJson<RawParsed>(user, { system, model, temperature: 0.6, maxTokens: 1600 });
+    if (second && Array.isArray(second.axes)) {
+      const axes2: AxisScore[] = second.axes
+        .filter((a) => a && typeof a.key === 'string')
+        .map((a) => ({ key: a.key, score: Number(a.score) || 1, why: String(a.why ?? '').slice(0, 120) }));
+      const total2 = recompute(radar, axes2);
+      // 两次分歧大就取低值（保守，防止单次抬分把噪音送进精选）
+      total = Math.abs(total - total2) > 12 ? Math.min(total, total2) : Math.round((total + total2) / 2);
+      // 保留「拆分与总分对得上」的那一轮，否则卡片上五个轴算出来不是这个总分
+      if (Math.abs(total2 - total) < Math.abs(recompute(radar, axes) - total)) axes = axes2;
+    }
+  }
+
+  // 品质闸门：Steam 商店页只有官方简介，「能下载 Demo」不是品质证据。
+  // 没有评价数、媒体评测、实机体验，品质最多 2 分，且总分不得越过门槛
+  // —— 否则「题材对 + 窗口开 + 没代理」就能把一个没人玩过的东西推到 73 分。
+  if (radar === 'game' && input.storePage) {
+    axes = axes.map((a) =>
+      a.key === 'quality' && a.score > 2
+        ? { ...a, score: 2, why: `商店页只有官方简介、无评价与实机证据，品质按未验证处理（模型原评 ${a.score}）` }
+        : a
+    );
+    const capped = Math.min(recompute(radar, axes), 68);
+    total = Math.min(total, capped);
+  }
+
+  // 品质地板：没有任何外部证据（评价/评测/实机）的作品，其余四项再好也只是「可能能谈」，
+  // 不是「值得谈」。所以品质 2 分封顶 55、3 分封顶 72 —— 让它排在门槛之下先观察。
+  if (radar === 'game') {
+    const q = axes.find((a) => a.key === 'quality')?.score ?? 0;
+    if (q <= 2) total = Math.min(total, 55);
+    else if (q === 3) total = Math.min(total, 72);
+  }
+
+  // 时间窗硬闸：已上线超过一年、又不是进入新地区/新平台的事件，不该占重点游戏队列。
+  // 提示词里写了这条，但模型会偶尔越过去，所以在这里兜一道，保证「老游戏」压不到门槛以上。
+  if (radar === 'game' && input.facts) {
+    const m = /已上线\s*(\d+)\s*天/.exec(input.facts);
+    if (m && Number(m[1]) > 365) {
+      const before = total;
+      total = Math.min(total, 65);
+      if (total !== before) {
+        axes = [...axes];
+      }
+    }
+  }
+
+  // 结论是这张卡的主体：没有结论，卡片就只剩一个孤零零的分数，读的人不知道凭什么。
+  // 这种情况按失败处理，下一轮重评，而不是把空结论写进库。
+  // 模型爱把提示词的用词当开头抄一遍（「为什么值得看一眼：…」），卡片上不需要这层壳。
+  const verdictText = pruneVerdict(String(first.verdict ?? '').trim());
+  if (!verdictText) throw new Error('模型没给结论（verdict 为空），按失败重评');
+
+  return {
+    radar,
+    total,
+    axes,
+    verdict: verdictText.slice(0, 200),
+    angle: first.angle ? String(first.angle).slice(0, 300) : undefined,
+    against: first.against ? String(first.against).slice(0, 300) : undefined,
+    games: Array.isArray(first.games) ? first.games.filter(Boolean).map(String).slice(0, 6) : [],
+    facts: input.facts ?? undefined,
+    model,
+    scoredAt: new Date().toISOString(),
+  };
+}
+
+export function thresholdFor(radar: Radar, tier: number): number {
+  const t = (tier === 2 || tier === 3 ? tier : 1) as 1 | 2 | 3;
+  return THRESHOLDS[radar][t];
+}
+
+/** 预筛：在花 token 之前把明显不值得的内容挡掉。 */
+const NOISE = /(招聘|诚聘|免责声明|版权声明|广告|商务合作|投稿邮箱|关于我们|用户协议|隐私政策|下载客户端|登录注册)/;
+
+export function prefilter(title: string, summary?: string | null): { pass: boolean; reason?: string } {
+  if (!title || title.trim().length < 6) return { pass: false, reason: '标题过短' };
+  if (NOISE.test(title)) return { pass: false, reason: '页面噪音' };
+  if (/^(首页|新闻|资讯|游戏|专题)$/.test(title.trim())) return { pass: false, reason: '导航标题' };
+  const full = `${title} ${summary ?? ''}`;
+  if (full.length < 12) return { pass: false, reason: '内容过少' };
+  return { pass: true };
+}

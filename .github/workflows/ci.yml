@@ -1,0 +1,36 @@
+name: ci
+
+# PR 门禁：只做离线校验，不抓取、不调模型、不花钱。
+# 目的很朴素——别让「改了打分权重忘了同步断言」「改了 sources.d 忘了合并」这种
+# 问题在合并后才发现。这两类恰恰是多人协作里最常见的。
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # 零依赖：没有 npm install，装不了任何东西，所以这一步天然安全
+      - name: 自检（解析器 / 打分 / 分池 / 繁简 / 名单一致性）
+        working-directory: app
+        run: npm test
+
+      - name: 信源配置必须已合并
+        working-directory: app
+        run: node scripts/merge-sources.mjs --check

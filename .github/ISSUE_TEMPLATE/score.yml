@@ -1,0 +1,34 @@
+name: 打分不合理
+description: 某条内容的分数明显偏高/偏低，或两套五轴的判断有分歧
+title: "[评分] "
+labels: ["评分口径"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        评分口径由项目 owner 拍板，改权重/门槛会动全站排序，所以请把「哪条、多少分、你觉得该多少、为什么」写清楚。
+        选题看：话题性 / 外溢性 / 时机 / 可做性 / 匹配度；作品看：品质 / 品类 / 商业 / 势能 / 落地。
+  - type: input
+    id: item
+    attributes:
+      label: 条目链接或标题
+      placeholder: "看板上点开的原文链接，或「【92分】xxx」"
+    validations:
+      required: true
+  - type: input
+    id: current
+    attributes:
+      label: 现在的分数
+      placeholder: "92（选题）/ 81（首发池）"
+  - type: textarea
+    id: expect
+    attributes:
+      label: 你认为该给多少，理由是什么
+      description: 尽量指到具体一根轴（比如「话题性被打了 2，但它其实是全网在骂」）
+    validations:
+      required: true
+  - type: textarea
+    id: batch
+    attributes:
+      label: 同类问题还有哪些（可选）
+      description: 一次列 5–10 条同类偏差，比一条条改更有用

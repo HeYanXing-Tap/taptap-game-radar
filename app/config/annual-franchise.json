@@ -1,0 +1,15 @@
+{
+  "note": "年货换皮（每年一作、同一套玩法换名单）：不靠内容取胜，不占我们名额。这里写正则源码（不区分大小写），不是屏蔽大厂——新 IP 照样进池。",
+  "values": [
+    "football manager|足球经理",
+    "ea sports fc|\\bfifa\\b",
+    "\\bnba\\s*2k",
+    "\\bwwe\\s*2k",
+    "\\bmadden nfl",
+    "\\bmlb the show",
+    "\\bnhl\\s*2\\d",
+    "\\bf1\\s*2\\d",
+    "just dance|舞力全开",
+    "pro cycling manager"
+  ]
+}

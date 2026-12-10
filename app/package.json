@@ -1,0 +1,38 @@
+{
+  "name": "game-radar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "游戏资讯雷达 —— 选题雷达 + 作品雷达，面向游戏编辑与引进发行",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node scripts/pull-data.mjs --if-missing && node --disable-warning=ExperimentalWarning src/cli.ts serve",
+    "run": "node --disable-warning=ExperimentalWarning src/cli.ts run",
+    "collect": "node --disable-warning=ExperimentalWarning src/cli.ts collect",
+    "cluster": "node --disable-warning=ExperimentalWarning src/cli.ts cluster",
+    "prescreen": "node --disable-warning=ExperimentalWarning src/cli.ts prescreen",
+    "score": "node --disable-warning=ExperimentalWarning src/cli.ts score",
+    "digest": "node --disable-warning=ExperimentalWarning src/cli.ts digest",
+    "status": "node --disable-warning=ExperimentalWarning src/cli.ts status",
+    "hot": "node --disable-warning=ExperimentalWarning src/cli.ts hot",
+    "probe": "node --disable-warning=ExperimentalWarning src/cli.ts probe",
+    "test": "node --disable-warning=ExperimentalWarning scripts/selftest.mjs",
+    "sync": "git -C .. pull -q && rm -f data/radar.db-wal data/radar.db-shm && echo '已同步仓库并清理 WAL'",
+    "publish": "bash scripts/publish.sh",
+    "setup": "node scripts/setup-env.mjs",
+    "translate": "node --disable-warning=ExperimentalWarning src/cli.ts translate",
+    "models": "node --disable-warning=ExperimentalWarning scripts/list-models.mjs",
+    "doctor": "node --disable-warning=ExperimentalWarning scripts/doctor.mjs",
+    "discover": "node --disable-warning=ExperimentalWarning src/cli.ts discover",
+    "backfill": "node --disable-warning=ExperimentalWarning src/cli.ts backfill",
+    "resolve": "node --disable-warning=ExperimentalWarning src/cli.ts resolve",
+    "secrets": "bash scripts/set-secrets.sh",
+    "key": "bash scripts/set-key.sh",
+    "calibrate": "node --disable-warning=ExperimentalWarning src/cli.ts calibrate",
+    "gateway": "node scripts/setup-env.mjs --key-only --push",
+    "data:pull": "node scripts/pull-data.mjs",
+    "data:sync": "node scripts/pull-data.mjs --force"
+  }
+}

@@ -1,0 +1,12 @@
+# 默认 review 归属。等有了团队再来细化：
+#   1. 在组织里建 team（例如 game-radar-maintainers）
+#   2. 把下面的 @HeYanXing-Tap 换成 @taptap/game-radar-maintainers
+# 口径文件（打分 / 分池 / 聚簇 / 提示词 / 信源 / workflow）建议始终要求维护者 review。
+*                               @HeYanXing-Tap
+
+app/src/score.ts                @HeYanXing-Tap
+app/src/pools.ts                @HeYanXing-Tap
+app/src/cluster.ts              @HeYanXing-Tap
+app/src/prompts/                @HeYanXing-Tap
+app/sources.json                @HeYanXing-Tap
+.github/workflows/              @HeYanXing-Tap

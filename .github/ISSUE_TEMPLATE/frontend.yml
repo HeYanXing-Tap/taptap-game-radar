@@ -1,0 +1,30 @@
+name: 前端体验 / 展示问题
+description: 看板上的排版、交互、手机上显示不对
+title: "[前端] "
+labels: ["前端"]
+body:
+  - type: dropdown
+    id: where
+    attributes:
+      label: 哪个页面
+      options: ["选题页", "重点游戏页", "创意新游", "存档", "信源页", "详情抽屉", "整体/多处"]
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: 设备
+      options: ["桌面 Chrome", "Mac Safari", "手机 iOS Safari", "手机 Android Chrome", "飞书内置浏览器"]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 现象
+      description: 一句话说清哪里不对；有截图直接拖进来
+    validations:
+      required: true
+  - type: textarea
+    id: expect
+    attributes:
+      label: 期望的样子

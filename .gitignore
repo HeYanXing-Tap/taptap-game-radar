@@ -1,0 +1,41 @@
+# 凭据：绝对不要进仓库（这个仓库是公开的）
+.env
+.env.*
+!.env.example
+app/.env
+app/.env.*
+
+# 本地备份（cp radar.db 之类），绝不入库
+*.bak
+
+# 数据库：不再入库（改用 Actions 缓存续状态）。
+# 原因：radar.db 每天被整份改写，跟着提交会让 .git 每天涨 15–20MB。
+app/data/
+
+node_modules/
+.DS_Store
+*.log
+*.tmp
+design/
+.deja/
+
+# Actions 缓存暂存目录（别跟着提交，一份 40MB）
+.cache-db/
+
+# 本机网关状态（不进仓库）
+app/gateway.json
+
+# 导出产物只发到 gh-pages，不在 main 里留副本（本地预览用 npm start 自动拉取）
+app/public/data/
+
+# 工作区里的体检包 / 简报 / 截图等一次性产物，不进仓库
+/体检包/
+/重点游戏体检包/
+/事件去重诊断/
+/开源共创评估简报.md
+/前端截图/
+/选题会素材/
+/公众号爆款选题拆解_*
+
+# 发布到 gh-pages 时的临时目录
+/.ghp/

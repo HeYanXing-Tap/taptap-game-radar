@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>游戏资讯雷达</title>
+    <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="manifest" href="site.webmanifest" />
+    <meta name="theme-color" content="#F4F5F7" />
+    <link rel="stylesheet" href="style.css?v=1796891246244" />
+  </head>
+  <body>
+    <header class="hdr">
+      <div class="hdr-in">
+        <div class="hdr-l">
+          <span class="brand">游戏资讯雷达</span>
+          <nav class="tabs" id="tabs">
+            <button data-view="topic" class="on">重点新闻</button>
+            <button data-view="game">重点游戏</button>
+            <button data-view="archive">存档</button>
+            <button data-view="sources">信源</button>
+          </nav>
+        </div>
+        <div class="hdr-r">
+          <span class="stamp" id="statline"></span>
+          <select id="days" class="sel">
+            <option value="1">近 24 小时</option>
+            <option value="3" selected>近 3 天</option>
+            <option value="7">近 7 天</option>
+            <option value="14">近 14 天</option>
+          </select>
+          <button class="tg" id="starOnly" type="button" aria-pressed="false" title="只看我标过星的（☆）">☆ 收藏 (<span id="starn">0</span>)</button>
+          <button class="tg pri" id="copyfav" type="button" hidden title="把标星的条目汇总成 Markdown 复制到剪贴板">复制</button>
+          <button class="gear" id="gear" type="button" aria-haspopup="menu" aria-expanded="false" title="设置">⚙</button>
+          <div class="gmenu" id="gmenu" hidden role="menu">
+            <label class="gm-row" for="dens" title="紧凑模式藏掉摘要和次要标签，一屏多扫几条">
+              <span>紧凑视图</span>
+              <span class="sw"><input type="checkbox" id="dens" /><i></i></span>
+            </label>
+            <label class="gm-row" for="all">
+              <span>含未过门槛</span>
+              <span class="sw"><input type="checkbox" id="all" /><i></i></span>
+            </label>
+            <button class="gm-row" id="tabcfg" type="button" role="menuitem">
+              <span>Tab 顺序</span><span class="gm-note">调整先后</span>
+            </button>
+            <button class="gm-row" id="unhide" type="button" role="menuitem">
+              <span>恢复已隐藏</span><span class="gm-badge" id="hideN" hidden>0</span>
+            </button>
+            <!-- 不逛 GitHub 的编辑/BD 也能一键提需求；仓库地址由 stats.json 的 repo 字段下发 -->
+            <a class="gm-row" id="gm-contrib" hidden target="_blank" rel="noopener" role="menuitem">
+              <span>共创反馈 / 提信源</span><span class="gm-note">↗</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section id="view-topic" class="view"></section>
+      <section id="view-game" class="view hidden"></section>
+      <section id="view-archive" class="view hidden"></section>
+      <section id="view-sources" class="view hidden"></section>
+    </main>
+
+    <div class="mask" id="mask"></div>
+    <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="作品详情">
+      <button class="dclose" id="dclose" type="button" aria-label="关闭">×</button>
+      <div class="dscroll" id="dscroll"></div>
+      <div class="dfoot" id="dfoot"></div>
+    </aside>
+
+    <script type="module" src="app.js?v=1796891246244"></script>
+  </body>
+</html>
