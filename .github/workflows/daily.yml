@@ -213,7 +213,7 @@ jobs:
           git add -A
           git -c user.name="game-radar-bot" \
               -c user.email="game-radar-bot@users.noreply.github.com" \
-              commit -qm --allow-empty "站点 $(date -u '+%Y-%m-%d %H:%M') UTC"
+              commit -q --allow-empty -m "站点 $(date -u '+%Y-%m-%d %H:%M') UTC"
           for i in 1 2 3; do
             if git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages; then
               echo "已发布到 gh-pages"; exit 0
