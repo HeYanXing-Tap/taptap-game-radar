@@ -10,7 +10,7 @@ jobs:
           GH_TOKEN: ${{ secrets.SEED_TOKEN }}
         run: |
           mkdir -p .cache-db
-          gh release download db-seed-20261211 --repo taptap/game-radar-internal --pattern radar.db -D .cache-db
+          gh release download db-seed-20261211 --repo taptap/game-radar-internal --pattern '*.db' -D .cache-db
           ls -la .cache-db
       - uses: actions/cache/save@v4
         with:
