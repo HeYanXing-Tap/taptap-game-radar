@@ -12,6 +12,7 @@ import { looksSame } from '../src/steam.ts';
 import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
+import { isNewWithin } from '../src/export.ts';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 import { ogImageOf } from '../src/covers.ts';
@@ -154,6 +155,85 @@ console.log('\n[抢跑准入] 主路 / 窄口 / Steam 硬指标');
   ok('窄口：3 条 + 垂媒也进抢跑', narrow?.stage === 'upcoming');
   ok('主路仍需中位数 1 万且 2 条', poolOf({ ...base, role: 'platform', source_name: 'Steam 商店',
     facts: base.facts + '｜外部事实：B站近 14 天 3 条相关视频' }) === null);
+}
+
+console.log('\n[今日新增] 首次进池 24 小时内才算 NEW，冷启动回填后老面孔不许亮');
+{
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  ok('1 小时前首见 = NEW', isNewWithin('2026-12-10T11:00:00Z', now) === true);
+  ok('23 小时前首见 = NEW', isNewWithin('2026-12-09T13:00:00Z', now) === true);
+  ok('25 小时前首见 = 不算 NEW', isNewWithin('2026-12-09T11:00:00Z', now) === false);
+  ok('10 月的老面孔 = 不算 NEW', isNewWithin('2026-10-27T04:42:39Z', now) === false);
+  ok('空值/脏值 = 不算 NEW', isNewWithin('') === false && isNewWithin(null) === false);
+}
+
+console.log('\n[徽标与脏数据] 徽标跟事实走 · 日增封顶 200 · 无名条目不进池');
+{
+  const base = {
+    item_id: 4, radar: 'game', total: 60, verdict: '', angle: null, against: null,
+    games: ['某已上线作品'], axes: [], title: '某已上线作品', url: 'https://example.com/w',
+    summary: null, image: null, published_at: new Date().toISOString(),
+    source_name: '3DM', tier: 2, role: 'media', event_id: null, event_sources: 2,
+    rank: null, event_heat: null, event_sources: 2, scored_at: '', stage_label: '尚未发售',
+    publishers: ['Some Indie Studio'],
+  };
+  const facts = (age, reviews = 500) =>
+    `外部事实：Steam 页面为《某已上线作品》；已上线 ${age} 天；累计评价数：${reviews}；好评率：92%`;
+
+  const s9 = poolOf({ ...base, facts: facts(9) });
+  ok('徽标按事实刷成「首发 9 天」', s9?.stage_label === '首发 9 天');
+  const s37 = poolOf({ ...base, facts: `${facts(40)}｜B站近 14 天 2 条相关视频，播放中位数 0.5 万` });
+  ok('徽标按事实刷成「上线 40 天」', s37?.stage_label === '上线 40 天');
+  const sUp = poolOf({ ...base, stage_label: '首发 3 天',
+    facts: '外部事实：Steam 页面为《某未发售作品》；尚未发售（页面显示即将推出）' });
+  ok('未发售条目标签回落「尚未发售」', sUp?.stage_label === '尚未发售' || sUp === null);
+
+  // 日增封顶 200：日增 250 与日增 1000 应打平（都吃满），日增 100 应更低
+  const a250 = poolOf({ ...base, facts: facts(5, 1250) });
+  const a1000 = poolOf({ ...base, facts: facts(5, 5000) });
+  const a100 = poolOf({ ...base, facts: facts(5, 500) });
+  ok('日增 250 与 1000 打平（封顶 200 生效）', a250?.stage_score === a1000?.stage_score);
+  ok('日增 100 明显低于封顶值', (a100?.stage_score ?? 0) < (a250?.stage_score ?? 0));
+
+  // 无名条目：既无 game_key 也无 games[0] → 直接不进池
+  ok('无名条目不进池', poolOf({ ...base, game_key: null, games: [], facts: facts(5) }) === null);
+  // 只有 games[0] 的（Steam 发现层）照常可用
+  ok('只有 games[0] 的条目照常进池', poolOf({ ...base, game_key: null, facts: facts(5) })?.stage === 'launch');
+}
+
+console.log('\n[首发/黑马新口径] 首发 1–14 天 · 黑马 15–180 天且必须有起量信号');
+{
+  const base = {
+    item_id: 3, radar: 'game', total: 60, verdict: '', angle: null, against: null,
+    games: ['某已上线作品'], axes: [], title: '某已上线作品', url: 'https://example.com/z',
+    summary: null, image: null, published_at: new Date().toISOString(),
+    source_name: '3DM', tier: 2, role: 'media', event_id: null, event_sources: 2,
+    rank: null, event_heat: null, event_sources: 2, scored_at: '', stage_label: null,
+    publishers: ['Some Indie Studio'],
+  };
+  const facts = (age, reviews = 500, rate = 92) =>
+    `外部事实：Steam 页面为《某已上线作品》；已上线 ${age} 天；累计评价数：${reviews}；好评率：${rate}%`;
+
+  ok('上线 14 天仍在首发', poolOf({ ...base, facts: facts(14) })?.stage === 'launch');
+  ok('上线 15 天不进首发', ['launch', 'surge'].includes(poolOf({ ...base, facts: facts(15) })?.stage)
+    || poolOf({ ...base, facts: facts(15) }) === null);
+  const d14 = poolOf({ ...base, facts: facts(14) });
+  ok('第 8 天起按天扣分（14 天 -14）', /新鲜度 -14/.test(d14?.pool_why || ''));
+  ok('首周不扣分', !/新鲜度/.test(poolOf({ ...base, facts: facts(5, 200) })?.pool_why || ''));
+  ok('首发池写出 is_major 字段', d14?.is_major === false);
+
+  // 黑马：只有「媒体 + 好评」不再算数（旧条件 d 已删除）
+  ok('黑马不再收「口碑好但没起量」', poolOf({ ...base, facts: facts(40) }) === null);
+  // 黑马：B 站近 14 天 2 条且中位数 0.5 万 → 起量
+  const bili = poolOf({ ...base, facts: `${facts(40)}｜B站近 14 天 2 条相关视频，播放中位数 0.5 万` });
+  ok('黑马：B站中位数 0.5 万 + 2 条', bili?.stage === 'surge');
+  ok('B站中位数 0.1 万不算起量', poolOf({ ...base,
+    facts: `${facts(40)}｜B站近 14 天 2 条相关视频，播放中位数 0.1 万` }) === null);
+  // 黑马：涨速 ≥1.15 → 起量
+  const grown = poolOf({ ...base, appid: 999, facts: facts(40) }, { growth: new Map([[999, 1.2]]) });
+  ok('黑马：涨速 1.2 进池', grown?.stage === 'surge' && /7 天涨 20%/.test(grown?.pool_why || ''));
+  ok('黑马：涨速 1.05 不进池', poolOf({ ...base, appid: 998, facts: facts(40) }, { growth: new Map([[998, 1.05]]) }) === null);
+  ok('超过 180 天不进黑马', poolOf({ ...base, facts: facts(200) }) === null);
 }
 
 console.log('\n[发行商分档] 国内巨头硬拦 / 海外大厂降权');

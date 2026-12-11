@@ -507,6 +507,9 @@ export function board(
   // 重点游戏：把 Steam 状态挂上去。分数是「值不值得谈」，状态是「还来不来得及」，
   // 两者都得露出，不然编辑得逐条点开才知道这个标的是不是已经过期了。
   if (radar === 'game' && out.length) {
+    // Steam 商店/发现层来的条目没有预筛给的 game_key，只剩 games[0]。
+    // 不补齐的话：卡片没名字、池内去重把空 key 当成同一款、大厂/年货名单也匹配不上。
+    for (const e of out) if (!e.game_key && e.games?.[0]) e.game_key = e.games[0];
     const names = [...new Set(out.map((e) => e.game_key || e.games[0]).filter((n): n is string => !!n))];
     if (names.length) {
       const gs = q<{ name: string; steam_appid: string | null; meta_json: string | null }>(

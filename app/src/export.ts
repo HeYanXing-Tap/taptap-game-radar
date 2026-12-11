@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { APP_ROOT } from './config.ts';
 
 import { board } from './pipeline.ts';
-import { buildFreshPicks, buildPools } from './pools.ts';
-import type { FreshSteam } from './pools.ts';
+import { buildFreshPicks, buildPools, normName } from './pools.ts';
+import type { FreshSteam, PooledEntry, Pools } from './pools.ts';
 import { appDetails, type HypeHit } from './steam.ts';
 import { rising } from './snapshots.ts';
 import { fillMissingCovers } from './covers.ts';
@@ -13,7 +13,7 @@ import { computeHeat } from './cluster.ts';
 import { getDigest, listDigests } from './digest.ts';
 import { allSources } from './sources.ts';
 import { buildWeeklyArchive } from './archive.ts';
-import { exec, q } from './db.ts';
+import { db, q } from './db.ts';
 import { displayScore, diversify } from './rank.ts';
 import type { Radar } from './types.ts';
 
@@ -72,17 +72,90 @@ export function buildGameFocus(limit = 4, hype?: Map<string, HypeHit>) {
   // 重点游戏池按「作品」建，不按「稿子」建：忽略时间窗，只要作品本身还没发售就值得看一眼。
   const all = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true });
   const pools = buildPools(all, { growth: growthMap(), hype }, watchAppids());
+  markNewPools(pools);
   const picked = [...pools.upcoming, ...pools.launch, ...pools.surge].slice(0, limit);
   return picked.map((e) => ({ ...e, why: e.pool_why, total: e.stage_score ?? e.total, pass: true }));
 }
 
-/** 7 天评价数增幅（appid → ratio）。没有足够快照时是空 Map。 */
+/** 评价数增幅（appid → ratio）。优先 7 天；快照不够 7 天时退到 3 天，避免冷启动期涨速全空。 */
 function growthMap(): Map<number, number> {
   const map = new Map<number, number>();
   for (const r of rising({ days: 7, minReviews: 1, limit: 2000 })) {
     if (r.appid && Number.isFinite(r.ratio)) map.set(Number(r.appid), Number(r.ratio));
   }
+  // 3 天口径只补 7 天没算出来的：跨度至少 2 天，否则「隔一天涨了 20%」会被当成周涨速放大。
+  for (const r of rising({ days: 3, minReviews: 1, limit: 2000 })) {
+    const id = Number(r.appid);
+    if (!id || map.has(id) || !Number.isFinite(r.ratio)) continue;
+    const span = (Date.parse(r.dayTo) - Date.parse(r.dayFrom)) / 86_400_000;
+    if (span < 2) continue;
+    map.set(id, Number(r.ratio));
+  }
   return map;
+}
+
+/** 这款游戏我们最早什么时候见过的（用于冷启动时把「老面孔」的首次进池时间回填）。 */
+function firstSeenOf(e: PooledEntry): string | null {
+  const name = (e.game_key || e.games?.[0] || '').trim();
+  if (name) {
+    const r = q<{ t: string | null }>(
+      'SELECT MIN(first_at) AS t FROM games WHERE name = ? OR name_cn = ?',
+      name,
+      name
+    )[0];
+    if (r?.t) return r.t;
+  }
+  if (e.appid) {
+    const r = q<{ t: string | null }>('SELECT MIN(first_at) AS t FROM games WHERE steam_appid = ?', String(e.appid))[0];
+    if (r?.t) return r.t;
+  }
+  return null;
+}
+
+/**
+ * 给池内条目打「今日新增」。
+ *
+ * 只记「某款游戏第一次出现在某个池子」的时间：
+ *   - 冷启动（pool_seen 还是空的）：库里已经存在超过 24 小时的老面孔，
+ *     用它最早被看见的时间回填，避免上线当天整榜都亮 NEW；刚跨阶段晋级的照常算新。
+ *   - 之后每轮：真正新进池（新冒头 / 新达标）的就写当前时间。
+ */
+/**
+ * is_new 的唯一判据：首次进池时间在 24 小时内。
+ * 抽成纯函数是为了 selftest 能直接断言边界，不被 sqlite 依赖绑架。
+ */
+export function isNewWithin(firstAt: string | null | undefined, nowMs = Date.now()): boolean {
+  const t = firstAt ? Date.parse(firstAt) : NaN;
+  const HOURS24 = 24 * 60 * 60 * 1000;
+  return Number.isFinite(t) && nowMs - t <= HOURS24;
+}
+
+function markNewPools(pools: Pools): void {
+  const now = Date.now();
+  const DAY = 86_400_000;
+  const rows = q<{ key: string; first_at: string }>('SELECT key, first_at FROM pool_seen');
+  const known = new Map(rows.map((r) => [r.key, r.first_at]));
+  const knownGame = new Set(rows.map((r) => r.key.slice(r.key.indexOf('|') + 1)));
+  const coldStart = rows.length === 0;
+  const pending: Array<[string, string]> = [];
+
+  for (const e of pools.all) {
+    const id = e.appid ? `appid:${e.appid}` : `name:${normName(e)}`;
+    const key = `${e.stage}|${id}`;
+    let firstAt = known.get(key);
+    if (!firstAt) {
+      const seen = firstSeenOf(e);
+      const oldFace = coldStart && seen != null && now - Date.parse(seen) > DAY;
+      firstAt = oldFace && !knownGame.has(id) ? new Date(String(seen)).toISOString() : new Date(now).toISOString();
+      pending.push([key, firstAt]);
+    }
+    e.is_new = isNewWithin(firstAt, now);
+    e.first_seen_at = firstAt;
+  }
+  if (pending.length) {
+    const ins = db.prepare('INSERT OR IGNORE INTO pool_seen (key, first_at) VALUES (?, ?)');
+    for (const [k, v] of pending) ins.run(k, v);
+  }
 }
 
 /**
@@ -182,6 +255,7 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
       if (radar === 'game') {
         // 重点游戏不再「一张榜按分数排」：分三池，每天各取固定名额（见 src/pools.ts）。
         const pools = buildPools(all, { growth, hype }, watch);
+        markNewPools(pools);
         // 池子里的卡片也可能没图（Steam 没查到的独游、只有 B 站视频的），同样兜一层。
         await fillMissingCovers(pools.all.concat(pools.watch), { max: 10 });
         for (const e of pools.all) {

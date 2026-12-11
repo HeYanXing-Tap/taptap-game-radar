@@ -137,6 +137,11 @@ CREATE TABLE IF NOT EXISTS alias_cache (
   at      TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pool_seen (
+  key      TEXT PRIMARY KEY,
+  first_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS runs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   kind        TEXT NOT NULL,

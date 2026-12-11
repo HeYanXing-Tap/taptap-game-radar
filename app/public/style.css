@@ -373,6 +373,7 @@ button { font-family: inherit; }
   margin-bottom: 20px;
 }
 .gametool .pills { margin: 0; }
+.tg.sm[disabled] { opacity: .42; cursor: not-allowed; }
 .gametool .bl-days { flex: none; }
 
 /* 窄屏放不下一行就换行：时间窗靠右占第一行，胶囊整排落到第二行，
@@ -411,6 +412,16 @@ button { font-family: inherit; }
 }
 .poolhead + .grid { margin-bottom: 26px; }
 .ph-t { font-size: 13px; font-weight: 700; color: var(--ink); }
+.ph-d { margin-left: 8px; font-size: 11.5px; color: var(--mute); }
+/* 今日新增：只给「第一次进这个池」的标的，冷启动时老面孔已按首次抓取时间回填，不会整榜亮 */
+.gnw {
+  /* 分数角标占着左上角（.grank），NEW 就压在它正下方，不打架 */
+  position: absolute; left: 8px; top: 34px; z-index: 2;
+  padding: 3px 8px; border-radius: 4px;
+  background: var(--accent); color: #fff;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .04em;
+  box-shadow: 0 1px 4px rgba(13, 148, 136, .3);
+}
 .ph-c { margin-left: auto; font-family: var(--num); font-size: 11.5px; color: var(--mute); }
 .poolempty {
   margin-bottom: 26px;
@@ -1227,8 +1238,8 @@ body.compact .grid { gap: 14px; }
   .gametool .q { flex: 1 1 100%; order: 1; }
   .gametool .pills { order: 2; }
   /* 快捷筛选自己换行，时间窗口留在同一行右侧，避免孤零零占一整行 */
-  .gametool .gfilters { order: 3; flex: 1 1 0; min-width: 0; row-gap: 8px; }
-  .gametool .bl-days { order: 4; margin-left: auto; flex: none; }
+  /* 四个快捷筛选排不进一行时自然折行；给它整行宽度，否则内容撑宽会把整页顶出横向滚动 */
+  .gametool .gfilters { order: 3; flex: 1 1 100%; min-width: 0; row-gap: 8px; }
 }
 
 }

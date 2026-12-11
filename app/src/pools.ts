@@ -7,9 +7,10 @@
  *
  *   1. 抢跑（upcoming）：还没上线/只有 Demo。价值不在评价数（还没有），而在
  *      「国内有没有人在聊」「有没有策展/垂媒背书」。窗口最早，动作是去要 build。
- *   2. 首发（launch）：上线 1–30 天。看首周口碑与日增评价——卖得动没动，数据会说话。
- *   3. 黑马（surge）：上线 31–180 天、评价还没爆。看 7 天涨速与 B 站有没有新视频——
- *      这是「已经验证过、但国内还没大规模发现」的窗口，最值钱。
+ *   2. 首发（launch）：上线 1–14 天。看首周口碑与日增评价——卖得动没动，数据会说话。
+ *      第 8 天起按天扣分，保证首周新作优先排在前排，不和「上了三周才起量」的混排。
+ *   3. 黑马（surge）：上线 15–180 天、评价还没爆。必须有「近期起量」的硬信号
+ *      （评价涨速，或 B 站近 14 天新视频），宁缺毋滥——老口碑不等于黑马。
  *
  * 名额是固定的（每天各取 Top N，见 config.GAME_POOLS），不按分数门槛卡。
  * 门槛会随分数整体水位漂移，名额不会：每天六条抢跑、八条首发、六条黑马，
@@ -30,6 +31,8 @@ export interface PooledEntry extends BoardEntry {
   stage_score?: number;
   /** 一句话说明它凭什么进这个池。 */
   pool_why?: string;
+  /** 海外大厂（只降权不硬拦）。前端「隐藏大厂」按这个字段过滤，四池口径一致。 */
+  is_major?: boolean;
 }
 
 const clamp = (v: number, lo = 0, hi = 1): number => (v < lo ? lo : v > hi ? hi : v);
@@ -111,6 +114,10 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
   // 只放极少数（腾讯/网易/米哈游），名单见 config.GAME_BLOCK_PUBLISHERS。
   if (isBlockedPublisher(e.publishers)) return null;
 
+  // 无名条目不许进池：既没有 game_key 也没有 games[0]，连它是哪个标的都说不清。
+  // 以前这类条目 game_key 为 null，normName 归一到空串，池内去重还会把两款不同游戏并成一条。
+  if (!e.game_key && !(e.games && e.games[0])) return null;
+
   const ev = parseEvidence(e.facts);
   const facts = String(e.facts ?? '');
   const reviewsKnown = ev.reviews != null;
@@ -121,6 +128,10 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
   const sources = e.event_sources ?? 0;
   const age = ageOf(e);
   const upcoming = age == null;
+  // 徽标必须跟着「最新事实」走。stage_label 是抓取那天由商店页状态写死的，
+  // 而 facts 里的年龄是打分时重新读到的——不刷新就会出现「事实写上线 9 天、徽标还停在尚未发售」。
+  if (age !== null && age >= 0) e.stage_label = age <= 14 ? `首发 ${age} 天` : `上线 ${age} 天`;
+  else if (/尚未发售（页面显示即将推出）/.test(facts)) e.stage_label = '尚未发售';
 
   // --- 全局硬过滤：这三类不进入任何池 ---
   if (!upcoming && age !== null && age > GAME_HARD.maxAgeDays) return null;
@@ -193,33 +204,42 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
       stage: 'upcoming',
       stage_score: Math.round(finalScore),
       pool_why: bits.join('；') || '未发售',
+      is_major: major,
     };
   }
 
   const a = age ?? 0;
-  if (a >= 1 && a <= 30) {
+  const major = isMajorPublisher(e.publishers);
+  if (a >= 1 && a <= 14) {
     // 没有评价数就没法判断卖得动不动，别用 0 假装「零评价」。
     if (!reviewsKnown) return null;
     // 首发池的底线：要么 Steam 上有 30 条以上评价（说明真有人买），
     // 要么 B 站中位数过 2 万（说明国内已经有人在看）。
     // 两个都没有的，就是「上了但没人发现」，塞进首发池只会占掉名额。
     if (reviews < 30 && median < 2) return null;
-    // 首发：卖得动没动看日增评价。
+    // 首发：卖得动没动看日增评价。上限 200/天：500 会把正常首发压到 40 分，
+    // 200 既能让日增几百的爆款拿满分，也不至于把「日增 80」的普通新作压成不及格。
     const daily = reviews / Math.max(a, 1);
-    const dailyNorm = logNorm(daily, 0.5, 50);
+    const dailyNorm = logNorm(daily, 0.5, 200);
     const score = poolScore([
       { w: 30, v: rateNorm, has: rate != null },
       { w: 35, v: dailyNorm, has: reviewsKnown },
       { w: 20, v: bili, has: ev.plays != null },
       { w: 15, v: media, has: true },
     ]);
+    // 新鲜度衰减：首周（1–7 天）不扣，第 8 天起每天 -2。
+    // 不加这一条，上线 20 多天的作品靠累计评价把日增压上去，反而把首周新作挤到后排。
+    const decay = a > 7 ? (a - 7) * 2 : 0;
+    const finalScore = Math.max(0, score - decay);
     const bits = [`首发 ${a} 天`, `评价 ${reviewsKnown ? reviews : '未知'}`];
     if (rate !== null) bits.push(`好评 ${rate}%`);
     bits.push(`日增 ${daily.toFixed(0)}`);
-    return { ...e, stage: 'launch', stage_score: Math.round(score), pool_why: bits.join('；') };
+    if (decay) bits.push(`新鲜度 -${decay}`);
+    if (major) bits.push('大厂');
+    return { ...e, stage: 'launch', stage_score: Math.round(finalScore), pool_why: bits.join('；'), is_major: major };
   }
 
-  if (a >= 31 && a <= 180 && reviews <= GAME_HARD.surgeMaxReviews) {
+  if (a >= 15 && a <= 180 && reviews <= GAME_HARD.surgeMaxReviews) {
     const g = e.appid ? input.growth?.get(e.appid) ?? null : null;
     const growNorm = g == null ? 0 : clamp((g - 1) / 0.5);
     // 没有快照时不能把涨速当 0 分算——那是「我们没数据」，不是「它没涨」。
@@ -250,29 +270,26 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
             ],
             Number.POSITIVE_INFINITY
           );
-    // 准入放宽（只对没有快照的冷启动）：
-    //   a) 涨速已知且确实在涨；或
-    //   b) B 站中位数 ≥1 万且 ≥3 条（国内在起量）；或
-    //   c) B 站中位数 ≥0.5 万且 ≥2 条（刚冒头）；或
-    //   d) 有一家垂媒/策展在写，且好评率 ≥85%（口碑已验证，只是没热度）。
-    // 单看 vids 没意义——搜索只取前 5 条，条数容易撞满。
-    const admitted =
-      (g != null && g >= 1.15) ||
-      (median >= 1 && vids >= 3) ||
-      (median >= 0.5 && vids >= 2) ||
-      (sources >= 1 && rate != null && rate >= 85);
+    // 准入只看「近期起量」，不再放水：
+    //   a) 评价涨速 ≥1.15（7 天优先，快照不足 3 天时用 3 天涨速补）；或
+    //   b) B 站中位数 ≥0.5 万且 ≥2 条（国内刚开始有人拍）。
+    // 以前还有一条「有 1 家媒体写 + 好评 ≥85%」的兜底，结果黑马池里全是
+    // 「口碑不错但早就凉了」的老游戏——黑马的重点是「正在涨」，不是「曾经好」。
+    // 单看 vids 没意义——搜索只取前 5 条，条数容易撞满，所以仍要求中位数。
+    const admitted = (g != null && g >= 1.15) || (median >= 0.5 && vids >= 2);
     const bits = [`上线 ${a} 天`, `评价 ${reviewsKnown ? reviews : '未知'}`];
     if (g != null) bits.push(`7 天涨 ${Math.round((g - 1) * 100)}%`);
     if (vids > 0) bits.push(`B站近 14 天 ${vids} 条`);
     if (!admitted) return null;
-    return { ...e, stage: 'surge', stage_score: Math.round(score), pool_why: bits.join('；') };
+    if (major) bits.push('大厂');
+    return { ...e, stage: 'surge', stage_score: Math.round(score), pool_why: bits.join('；'), is_major: major };
   }
 
   return null;
 }
 
 /** 归一化作品名：去掉书名号/括号补注（「足球经理27（Football Manager 27」和「足球经理27」是同一款）。 */
-function normName(e: PooledEntry): string {
+export function normName(e: PooledEntry): string {
   const raw = e.game_key || e.games?.[0] || '';
   return raw
     .split(/[（(【\[]/)[0]

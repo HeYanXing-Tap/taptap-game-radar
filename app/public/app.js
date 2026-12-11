@@ -356,8 +356,14 @@ const quirkOf = (e) => ((e.axes || []).find((a) => a.key === 'quirk')?.score ?? 
 const hotOf = (e) => e.event_sources ?? 0;
 const timeOf = (e) => Date.parse(e.published_at || e.fetched_at || 0) || 0;
 const hypeOf = (e) => /Steam (?:愿望单|热门即将推出)第/.test(`${e.facts || ''} ${e.pool_why || ''}`);
-const biliOf = (e) => /播放中位数/.test(e.facts || '') || /B站/.test(e.pool_why || '');
-const majorOf = (e) => /大厂/.test(`${e.pool_why || ''} ${(e.publishers || []).join(' ')}`);
+// 「有 B 站热度」看中位数 ≥0.5 万：只写「N 条相关」的老口径没有量级，挡不住 0.1 万播放的杂音
+const biliOf = (e) => {
+  const m = /播放中位数\s*([\d.]+)\s*万/.exec(e.facts || '');
+  return m ? Number(m[1]) >= 0.5 : false;
+};
+// 优先用后端统一的 is_major（四池都有），旧数据退回文本判断
+const majorOf = (e) => e.is_major === true || /大厂/.test(`${e.pool_why || ''} ${(e.publishers || []).join(' ')}`);
+const newOf = (e) => e.is_new === true;
 
 function sortTopics(list, sort) {
   const arr = [...list];
@@ -732,7 +738,10 @@ function gameCard(e, ctx = {}) {
   if (ctx.focus) tags.push('<span class="focustag">★ 今日焦点</span>');
   const verdictText = String(sum || '') + ' ' + String(e.title || '');
   let identity = null;
-  if (/尚未发售|未发售/.test(String(e.stage_label || ''))) identity = '尚未发售';
+  // 年龄标签优先级最高：stage_label 已经按最新事实刷新过，而 verdict 是打分那一刻的旧文案，
+  // 让它盖住年龄就会出现「事实写上线 2 天、徽标却写尚未发售」这种自相矛盾。
+  if (/^(首发|上线)\s*\d+\s*天$/.test(String(e.stage_label || ''))) identity = e.stage_label;
+  else if (/尚未发售|未发售/.test(String(e.stage_label || ''))) identity = '尚未发售';
   else if (/IGF/i.test(String(e.source_name || ''))) identity = 'IGF 入围';
   else if (/带\s*Demo|有\s*Demo|Demo\s*版|试玩版/i.test(verdictText)) identity = '有 Demo';
   else if (/未发售|尚未发售/.test(verdictText)) identity = '尚未发售';
@@ -740,9 +749,9 @@ function gameCard(e, ctx = {}) {
   if (identity) tags.push(`<span class="stage">${esc(identity)}</span>`);
   if (ctx.fresh && e.pool_why) tags.unshift(`<span class="stage">${esc(e.pool_why)}</span>`);
 
-  // 底栏：左边来源·时间，右边分数，纯文字不套胶囊
-  const timeTxt = e.published_at ? relTime(e.published_at) : '';
-  const footL = [e.source_name, timeTxt].filter(Boolean).join(' · ');
+  // 底栏只留来源名：重点游戏看的是「作品现在什么状态」，
+  // 爬虫「3 小时前刷新」的时间戳放在这里没有任何决策价值，只会让人误以为是发售时间。
+  const footL = e.source_name || '';
 
   return `
   <article class="gc${ctx.fresh ? ' fresh' : ''}${starred ? ' starred' : ''}${hidden ? ' ishidden' : ''}" data-id="${e.item_id}"${ctx.rank != null ? ` data-rank="${ctx.rank}"` : ''}>
@@ -754,6 +763,7 @@ function gameCard(e, ctx = {}) {
         : ''}
       <span class="gph">${esc(name)}</span>
       ${!img ? '<span class="gnc">NO COVER</span>' : ''}
+      ${e.is_new ? '<span class="gnw">今日新增</span>' : ''}
       ${badge ? `<span class="grank">${esc(badge)}</span>` : ''}
       <a class="gcink" href="${esc(e.url)}" target="_blank" rel="noopener" aria-label="打开原文"></a>
       <div class="gacts">
@@ -817,6 +827,7 @@ async function renderBoard(radar) {
     if (state.hideMajor) list = list.filter((e) => !majorOf(e));
     if (state.wishOnly) list = list.filter(hypeOf);
     if (state.biliOnly) list = list.filter(biliOf);
+    if (state.newOnly) list = list.filter(newOf);
   }
   // 复制按钮靠 id 回取完整字段（角度、facts、appid 都只在原始条目里）
   for (const e of list) COPY_MAP.set(`${radar}:${e.item_id}`, e);
@@ -850,9 +861,9 @@ async function renderBoard(radar) {
   const mk = radar === 'topic' ? mustKnowStrip(await getMustKnow()) : '';
   const ris = radar === 'game' ? risingStrip(await getRising()) : '';
   const poolHeads = {
-    upcoming: { t: '抢跑' },
-    launch: { t: '首发' },
-    surge: { t: '黑马' },
+    upcoming: { t: '抢跑', d: '未发售' },
+    launch: { t: '首发', d: '上线 1–14 天' },
+    surge: { t: '黑马', d: '15–180 天 · 近期起量' },
   };
   let bodyHtml;
 
@@ -864,9 +875,10 @@ async function renderBoard(radar) {
     for (const e of freshAll) GAME_ENTRIES.set(String(e.item_id), e);
     const freshList = freshAll
       .filter((e) => (state.all || e.pass !== false) && matchQuery(e, state.q))
-      .filter((e) => !state.hideMajor || !/大厂/.test(e.pool_why || ''))
-      .filter((e) => !state.wishOnly || /Steam 愿望单|热门即将推出/.test(e.facts || ''))
-      .filter((e) => !state.biliOnly || /播放中位数|条相关视频/.test(e.facts || ''))
+      .filter((e) => !state.hideMajor || !majorOf(e))
+      .filter((e) => !state.wishOnly || hypeOf(e))
+      .filter((e) => !state.biliOnly || biliOf(e))
+      .filter((e) => !state.newOnly || newOf(e))
       .filter((e) => !state.starOnly || flagGet('star', `game:${e.item_id}`))
       .filter((e) => !flagGet('hide', `game:${e.item_id}`));
     const byStage = { upcoming: [], launch: [], surge: [] };
@@ -879,6 +891,8 @@ async function renderBoard(radar) {
     };
     counts.fresh = freshList.length;
     counts.all += freshList.length;
+    // 「今日新增」按未过滤的全量算，否则一开筛选数字就跳
+    counts.new = [...list, ...freshAll].filter((e) => e.is_new === true && !flagGet('hide', e.item_id)).length;
     // 一屏只能看一个阶段时，胶囊比滚动条有用：点一下就知道今天哪一池有货。
     const pills = [
       ['all', '全部'],
@@ -905,17 +919,21 @@ async function renderBoard(radar) {
     // 胶囊靠左、时间选择靠右，同一行；网格与它们共用 wrap 的左右边界，
     // 所以这里不再包白色容器，卡片直接铺在 #F4F5F7 上。
     const gf = [
+      ['newOnly', `今日新增 (${counts.new || 0})`],
       ['hideMajor', '隐藏大厂'],
       ['wishOnly', 'Steam 愿望单上榜'],
       ['biliOnly', '有 B 站热度'],
     ]
-      .map(([k, t]) => `<label class="tg sm"><input type="checkbox" data-gf="${k}"${state[k] ? ' checked' : ''} />${t}</label>`)
+      .map(([k, t]) => {
+        const off = k === 'newOnly' && !counts.new ? ' disabled' : '';
+        return `<label class="tg sm${off}"><input type="checkbox" data-gf="${k}"${state[k] ? ' checked' : ''}${off} />${t}</label>`;
+      })
       .join('');
+    // 重点游戏固定读完整数据：三池不吃时间窗口，留着「近 X 天」只会让人以为切了会影响名单
     bodyHtml =
       `<div class="gametool">${unpooled ? '' : `<div class="pills">${pills}</div>`}` +
       `<div class="gfilters">${gf}</div>` +
-      `<input class="q" type="search" data-q="game" value="${esc(state.q)}" placeholder="搜游戏名 / 发行商 / 事实" />` +
-      `${daysSel}</div>` +
+      `<input class="q" type="search" data-q="game" value="${esc(state.q)}" placeholder="搜游戏名 / 发行商 / 事实" /></div>` +
       (unpooled
         ? `<div class="poolhead"><span class="ph-t">全部</span><span class="ph-c">${list.length} 款</span></div>` +
           `<div class="grid">` +
@@ -925,7 +943,7 @@ async function renderBoard(radar) {
       stages
         .map((stage) => {
           if (stage === 'fresh') {
-            const head = `<div class="poolhead"><span class="ph-t">创意新游</span><span class="ph-c">${freshList.length} 款</span></div>`;
+            const head = `<div class="poolhead"><span class="ph-t">创意新游</span><span class="ph-d">近 7 天曝光</span><span class="ph-c">${freshList.length} 款</span></div>`;
             if (!freshList.length) return `${head}<div class="poolempty">今天还没有刚曝光的独立新游</div>`;
             return (
               head +
@@ -936,7 +954,7 @@ async function renderBoard(radar) {
           }
           const rows = byStage[stage] || [];
           const h = poolHeads[stage];
-          const headHtml = `<div class="poolhead"><span class="ph-t">${h.t}</span><span class="ph-c">${rows.length} 款</span></div>`;
+          const headHtml = `<div class="poolhead"><span class="ph-t">${h.t}</span><span class="ph-d">${h.d}</span><span class="ph-c">${rows.length} 款</span></div>`;
           if (!rows.length) return `${headHtml}<div class="poolempty">今天这一池没有新标的</div>`;
           return (
             headHtml +
