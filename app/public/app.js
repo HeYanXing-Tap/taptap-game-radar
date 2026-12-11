@@ -912,7 +912,8 @@ async function renderBoard(radar) {
     // 本地 /api/board 不带 stage（分池是导出时才算的），这时候按平铺网格渲染，
     // 否则本地开发页会显示「三个池子全是 0 款」这种假空缺。
     const unpooled = list.length > 0 && counts.all === 0;
-    const poolKeys = [...(counts.fresh ? ['fresh'] : []), ...Object.keys(poolHeads)];
+    // 创意新游永远占第一块：空池也留标题和一句说明，否则读者会以为这个板块被删了
+    const poolKeys = ['fresh', ...Object.keys(poolHeads)];
     const stages = unpooled ? [] : state.pool === 'all' ? poolKeys : [state.pool];
     // 胶囊靠左、时间选择靠右，同一行；网格与它们共用 wrap 的左右边界，
     // 所以这里不再包白色容器，卡片直接铺在 #F4F5F7 上。
