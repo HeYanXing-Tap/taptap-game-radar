@@ -11,6 +11,8 @@ jobs:
         run: |
           mkdir -p .cache-db
           gh release download db-seed-20261211 --repo taptap/game-radar-internal --pattern '*.db' -D .cache-db
+          # 资产名是 radar-seed.db，工作流只认 radar.db，这里改名
+          if [ -f .cache-db/radar-seed.db ]; then mv .cache-db/radar-seed.db .cache-db/radar.db; fi
           ls -la .cache-db
       - uses: actions/cache/save@v4
         with:
