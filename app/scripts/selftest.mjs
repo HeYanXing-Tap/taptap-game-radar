@@ -12,10 +12,13 @@ import { looksSame } from '../src/steam.ts';
 import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
-import { isNewWithin } from '../src/export.ts';
+import { computeNewFlags, isNewWithin } from '../src/export.ts';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
-import { ogImageOf } from '../src/covers.ts';
+import { coverFileExists, ogImageOf } from '../src/covers.ts';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 let pass = 0;
 let fail = 0;
@@ -155,6 +158,14 @@ console.log('\n[抢跑准入] 主路 / 窄口 / Steam 硬指标');
   ok('窄口：3 条 + 垂媒也进抢跑', narrow?.stage === 'upcoming');
   ok('主路仍需中位数 1 万且 2 条', poolOf({ ...base, role: 'platform', source_name: 'Steam 商店',
     facts: base.facts + '｜外部事实：B站近 14 天 3 条相关视频' }) === null);
+  // AI 判语明确否定的，不论数据多好都不进池（12-11 抢跑 #2/#3 的矛盾）
+  const hyped = { ...base, facts: base.facts + '｜Steam 热门即将推出第 18 名' };
+  ok('判语「不进入选品队列」→ 有硬指标也不进池', poolOf({ ...hyped,
+    verdict: '腾讯系大厂自研自发的 F2P 联机端游，自开全球测试，不在我们的引进发行能力边界内，不进入选品队列' }) === null);
+  ok('判语「不在引进射程内，不进入重点队列」→ 有硬指标也不进池', poolOf({ ...hyped,
+    verdict: '亚马逊手里的 3A 重制，品质再好也不在 TapTap 引进射程内，不进入重点队列。' }) === null);
+  ok('只写「优先级低」仍照常进池', poolOf({ ...hyped,
+    verdict: '题材对得上但发行商资金链紧张，属于可谈的候选，优先级低' })?.stage === 'upcoming');
 }
 
 console.log('\n[今日新增] 首次进池 24 小时内才算 NEW，冷启动回填后老面孔不许亮');
@@ -165,6 +176,22 @@ console.log('\n[今日新增] 首次进池 24 小时内才算 NEW，冷启动回
   ok('25 小时前首见 = 不算 NEW', isNewWithin('2026-12-09T11:00:00Z', now) === false);
   ok('10 月的老面孔 = 不算 NEW', isNewWithin('2026-10-27T04:42:39Z', now) === false);
   ok('空值/脏值 = 不算 NEW', isNewWithin('') === false && isNewWithin(null) === false);
+
+  // 纯函数版：不再依赖「整张表为空」，按条目判断老面孔
+  const freshEntry = { item_id: 9, stage: 'fresh', appid: null, game_key: 'Erosion', games: ['Erosion'] };
+  const backfill = computeNewFlags([freshEntry], new Map(), () => '2026-12-01T00:00:00Z', now);
+  ok('fresh 池：库里 9 天前就有 → 回填旧时间，不标 NEW', backfill.get('fresh|name:erosion') === '2026-12-01T00:00:00.000Z');
+  const brandNew = computeNewFlags([freshEntry], new Map(), () => null, now);
+  ok('fresh 池：库外新面孔 → 写 now，标 NEW', brandNew.get('fresh|name:erosion') === new Date(now).toISOString());
+  const promoted = computeNewFlags(
+    [{ ...freshEntry, stage: 'launch' }],
+    new Map([['fresh|name:erosion', '2026-12-01T00:00:00Z']]),
+    () => '2026-12-01T00:00:00Z',
+    now,
+  );
+  ok('抢跑→首发：跨阶段晋级算 NEW', promoted.get('launch|name:erosion') === new Date(now).toISOString());
+  const kept = computeNewFlags([freshEntry], new Map([['fresh|name:erosion', '2026-12-10T11:00:00.000Z']]), () => null, now);
+  ok('已记录过的 key 保留原时间', kept.get('fresh|name:erosion') === '2026-12-10T11:00:00.000Z');
 }
 
 console.log('\n[徽标与脏数据] 徽标跟事实走 · 日增封顶 200 · 无名条目不进池');
@@ -286,7 +313,7 @@ console.log('\n[12] 创意新游（第四池）');
 {
   const topic = (over) => ({
     item_id: 1, radar: 'topic', total: 80, verdict: '每死一次时间前进十年', angle: null, against: null,
-    games: ['Erosion'], axes: [], title: '「每死一次时间前进 10 年」的救女 Roguelike《Erosion》明年 4 月 2 日上线',
+    games: ['Erosion'], axes: [], title: '「每死一次时间前进 10 年」的救女 Roguelike《Erosion》定档明年 4 月 2 日',
     url: 'https://example.com/e', summary: null, image: null, published_at: null, source_name: 'Automaton',
     tier: 2, role: 'media', event_id: null, facts: null, rank: null, event_heat: null, event_sources: null,
     scored_at: '', ...over,
@@ -318,6 +345,19 @@ console.log('\n[12] 创意新游（第四池）');
   // 负面词一票否决：停服/联动/补丁这类「老游戏有动静」不能当新游线索
   ok('停服新闻不收（哈利波特的坑）', buildFreshPicks([topic({ games: ['哈利波特：魔法觉醒'], title: '《哈利波特：魔法觉醒》宣布停服，玩家集体怀念' })], input(null)).length === 0);
   ok('联动公告不收', buildFreshPicks([topic({ title: '《Erosion》× 某番剧联动公布，新增可玩角色' })], input(null)).length === 0);
+  // 12-11 实际漏网的三条：appid=null 时曾绕过「已发售」判定
+  ok('已发售差评不收（Edge of Memories，appid=null）', buildFreshPicks([topic({
+    title: '法国JRPG新作Steam简中好评率0%！全球多半差评', games: ['Edge of Memories'],
+    summary: '法国团队打造的日系风格动作RPG《Edge of Memories》于今日正式发售，本作不仅收录完整',
+  })], input(null)).length === 0);
+  ok('已发售热度不收（Drunken Goddess Reflux，appid=null）', buildFreshPicks([topic({
+    title: '为躲开 AI 跟风而取消试玩后，Drunken Goddess Reflux 两天内以128,399同时在线冲上 Steam 热门榜',
+    games: ['Drunken Goddess Reflux'], summary: '试玩版因规避 AI 模仿争议取消，发售后两天同时在线峰值达128,399人。',
+  })], input(null)).length === 0);
+  ok('老 IP 重制不收（The Simpsons 重制，appid=null）', buildFreshPicks([topic({
+    title: '《The Simpsons: Hit & Run》重制版定档2027年夏季，重返春田镇街头',
+    games: ['The Simpsons: Hit & Run（辛普森一家：横冲直撞）'], summary: '重制版将于2027年夏季登陆 XBOX Series X|S',
+  })], input(null)).length === 0);
   ok('补丁更新不收', buildFreshPicks([topic({ title: '《Erosion》1.2 补丁更新：新增章节与 BOSS' })], input(null)).length === 0);
   ok('就算 Steam 说未发售，停服词也一票否决', buildFreshPicks([topic({ title: '《Erosion》宣布停服' })], input(S())).length === 0);
   // 没有 comingSoon 实锤时，必须能从文字看出是新游
@@ -326,7 +366,7 @@ console.log('\n[12] 创意新游（第四池）');
   ok('库里查不到 + 定档 2027 → 收', buildFreshPicks([topic({ title: '《Erosion》定档 2027 年 4 月' })], input(null)).length === 1);
 
   const list = buildFreshPicks(
-    [topic({ item_id: 1, total: 81 }), topic({ item_id: 2, total: 77, games: ['Apomo District'], title: '《Apomo District》2027 年发售' })],
+    [topic({ item_id: 1, total: 81 }), topic({ item_id: 2, total: 77, games: ['Apomo District'], title: '《Apomo District》定档 2027 年' })],
     input(null)
   );
   ok('多款按选题分倒序', list.length === 2 && list[0].total === 81 && list[1].game_key === 'Apomo District');
@@ -348,3 +388,13 @@ ok('去脚本', stripHtml('<script>evil()</script>正文') === '正文');
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);
 process.exit(fail === 0 ? 0 : 1);
+
+console.log('\n[封面] 缓存命中但盘上没文件时要重下 · 失败负缓存');
+{
+  const dir = mkdtempSync(join(tmpdir(), 'covers-'));
+  writeFileSync(join(dir, 'a.jpg'), 'x');
+  ok('盘上有文件 → true', coverFileExists('data/covers/a.jpg', dir) === true);
+  ok('盘上没文件 → false（必须重下）', coverFileExists('data/covers/b.jpg', dir) === false);
+  ok('路径穿越 → false', coverFileExists('data/covers/../a.jpg', dir) === false);
+  ok('空路径 → false', coverFileExists('', dir) === false);
+}

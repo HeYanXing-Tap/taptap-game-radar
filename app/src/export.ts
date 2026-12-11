@@ -65,14 +65,14 @@ function watchAppids(): Set<string> {
  * 编辑部要的是「今天冒出来什么新标的」，而不是「历史上分最高的是谁」——
  * 后者已经由下面的榜单负责了。
  */
-export function buildGameFocus(limit = 4, hype?: Map<string, HypeHit>) {
+export function buildGameFocus(limit = 4, hype?: Map<string, HypeHit>, opts: { write?: boolean } = {}) {
   // 「今日焦点」= 三池里今天最该先看的那几条。
   // 以前它是另一套由头系统（今天抓到 / 几家在说 / B站播放），和榜单两套逻辑互相打架：
   // 同一个作品可能进焦点却不进池，或者反过来。现在只留一条路径。
   // 重点游戏池按「作品」建，不按「稿子」建：忽略时间窗，只要作品本身还没发售就值得看一眼。
   const all = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true });
   const pools = buildPools(all, { growth: growthMap(), hype }, watchAppids());
-  markNewPools(pools);
+  markNewPools(pools.all, { write: opts.write });
   const picked = [...pools.upcoming, ...pools.launch, ...pools.surge].slice(0, limit);
   return picked.map((e) => ({ ...e, why: e.pool_why, total: e.stage_score ?? e.total, pass: true }));
 }
@@ -116,9 +116,10 @@ function firstSeenOf(e: PooledEntry): string | null {
  * 给池内条目打「今日新增」。
  *
  * 只记「某款游戏第一次出现在某个池子」的时间：
- *   - 冷启动（pool_seen 还是空的）：库里已经存在超过 24 小时的老面孔，
- *     用它最早被看见的时间回填，避免上线当天整榜都亮 NEW；刚跨阶段晋级的照常算新。
- *   - 之后每轮：真正新进池（新冒头 / 新达标）的就写当前时间。
+ *   - 某条 key 第一次出现时：先看这款游戏在库里最早什么时候入库的，
+ *     超过 24 小时的老面孔用旧时间回填（换库/新加池子时不至于整池亮 NEW）；
+ *     刚跨阶段晋级（抢跑→首发→黑马）的照常算新。
+ *   - 真正新进池（新冒头 / 新达标）的写当前时间。
  */
 /**
  * is_new 的唯一判据：首次进池时间在 24 小时内。
@@ -130,29 +131,57 @@ export function isNewWithin(firstAt: string | null | undefined, nowMs = Date.now
   return Number.isFinite(t) && nowMs - t <= HOURS24;
 }
 
-function markNewPools(pools: Pools): void {
-  const now = Date.now();
+/**
+ * 「今日新增」的纯计算部分：给定条目、已有的 pool_seen 行、以及「这款游戏最早入库时间」的查询函数，
+ * 算出每条 key 的首次进池时间。抽出来是为了 selftest 能不碰真实数据库就断言回填规则。
+ */
+export function computeNewFlags(
+  entries: PooledEntry[],
+  seen: Map<string, string>,
+  firstSeen: (e: PooledEntry) => string | null,
+  nowMs = Date.now(),
+  knownGame: Set<string> = new Set([...seen.keys()].map((k) => k.slice(k.indexOf('|') + 1))),
+): Map<string, string> {
+  const out = new Map<string, string>();
   const DAY = 86_400_000;
-  const rows = q<{ key: string; first_at: string }>('SELECT key, first_at FROM pool_seen');
-  const known = new Map(rows.map((r) => [r.key, r.first_at]));
-  const knownGame = new Set(rows.map((r) => r.key.slice(r.key.indexOf('|') + 1)));
-  const coldStart = rows.length === 0;
-  const pending: Array<[string, string]> = [];
-
-  for (const e of pools.all) {
+  for (const e of entries) {
+    if (!e.stage) continue;
     const id = e.appid ? `appid:${e.appid}` : `name:${normName(e)}`;
     const key = `${e.stage}|${id}`;
-    let firstAt = known.get(key);
-    if (!firstAt) {
-      const seen = firstSeenOf(e);
-      const oldFace = coldStart && seen != null && now - Date.parse(seen) > DAY;
-      firstAt = oldFace && !knownGame.has(id) ? new Date(String(seen)).toISOString() : new Date(now).toISOString();
-      pending.push([key, firstAt]);
+    const known = seen.get(key);
+    if (known) {
+      out.set(key, known);
+      continue;
     }
+    const seenAt = firstSeen(e);
+    // 老面孔（>24h）回填旧时间；新面孔或跨阶段晋级（同款已在本表别的池）算今天。
+    const oldFace = seenAt != null && nowMs - Date.parse(seenAt) > DAY;
+    out.set(key, oldFace && !knownGame.has(id) ? new Date(String(seenAt)).toISOString() : new Date(nowMs).toISOString());
+  }
+  return out;
+}
+
+export function markNewPools(
+  entries: PooledEntry[],
+  opts: { write?: boolean } = {},
+): void {
+  const write = opts.write !== false;
+  const now = Date.now();
+  const rows = q<{ key: string; first_at: string }>('SELECT key, first_at FROM pool_seen');
+  const known = new Map(rows.map((r) => [r.key, r.first_at]));
+  const flags = computeNewFlags(entries, known, firstSeenOf, now);
+  const pending: Array<[string, string]> = [];
+
+  for (const e of entries) {
+    if (!e.stage) continue;
+    const id = e.appid ? `appid:${e.appid}` : `name:${normName(e)}`;
+    const key = `${e.stage}|${id}`;
+    const firstAt = flags.get(key)!;
+    if (!known.has(key)) pending.push([key, firstAt]);
     e.is_new = isNewWithin(firstAt, now);
     e.first_seen_at = firstAt;
   }
-  if (pending.length) {
+  if (write && pending.length) {
     const ins = db.prepare('INSERT OR IGNORE INTO pool_seen (key, first_at) VALUES (?, ?)');
     for (const [k, v] of pending) ins.run(k, v);
   }
@@ -255,7 +284,7 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
       if (radar === 'game') {
         // 重点游戏不再「一张榜按分数排」：分三池，每天各取固定名额（见 src/pools.ts）。
         const pools = buildPools(all, { growth, hype }, watch);
-        markNewPools(pools);
+        markNewPools(pools.all);
         // 池子里的卡片也可能没图（Steam 没查到的独游、只有 B 站视频的），同样兜一层。
         await fillMissingCovers(pools.all.concat(pools.watch), { max: 10 });
         for (const e of pools.all) {
@@ -304,6 +333,9 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
       // 再按 display_score 排一次等于把顺延结果打回原位，限流就白做了。
       if (radar === 'game' && days === 14) {
         fresh = await buildFreshFromTopics({ names: takenNames, appids: takenAppids });
+        // 创意新游也要打「今日新增」：它以前在循环之后单独构建，从没进过 markNewPools，
+        // 于是 fresh 池永远没有 is_new，顶部「今日新增 (N)」也漏算这一池。
+        markNewPools(fresh);
         write('game-fresh.json', fresh);
         counts.fresh = fresh.length;
         write(`${radar}-${days}.json`, { radar, days, entries, fresh });

@@ -415,13 +415,16 @@ button { font-family: inherit; }
 .ph-d { margin-left: 8px; font-size: 11.5px; color: var(--mute); }
 /* 今日新增：只给「第一次进这个池」的标的，冷启动时老面孔已按首次抓取时间回填，不会整榜亮 */
 .gnw {
-  /* 分数角标占着左上角（.grank），NEW 就压在它正下方，不打架 */
-  position: absolute; left: 8px; top: 34px; z-index: 2;
-  padding: 3px 8px; border-radius: 4px;
-  background: var(--accent); color: #fff;
-  font-size: 10.5px; font-weight: 700; letter-spacing: .04em;
-  box-shadow: 0 1px 4px rgba(13, 148, 136, .3);
+  /* 分数角标正下方、与它左对齐：橙色比青色更像「提示」而不是「分类」 */
+  position: absolute; left: 8px; top: 37px; z-index: 3;
+  padding: 3px 9px; border-radius: 5px;
+  background: #ff5a36; color: #fff;
+  font-size: 11px; font-weight: 800; letter-spacing: .06em;
+  box-shadow: 0 2px 8px rgba(255, 90, 54, .38);
 }
+/* 今日新增的卡片给一圈暖色描边：四池一起看时，一眼能扫出今天多了哪几款 */
+.gc.isnew { border-color: rgba(255, 90, 54, .55); box-shadow: 0 0 0 1px rgba(255, 90, 54, .16) inset, 0 6px 18px rgba(255, 90, 54, .1); }
+.gc.isnew:hover { border-color: #ff5a36; }
 .ph-c { margin-left: auto; font-family: var(--num); font-size: 11.5px; color: var(--mute); }
 .poolempty {
   margin-bottom: 26px;

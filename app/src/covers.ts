@@ -73,54 +73,104 @@ async function get(url: string, timeoutMs: number): Promise<Response | null> {
  * 给缺图的条目补封面。命中后把相对路径写回 `entry.image`，
  * 前端直接当背景图用（站点根目录下就是 data/covers/）。
  */
+/** 封面文件是否真的在盘上（相对 COVER_DIR 的路径）。抽出来是为了 selftest 能断言。 */
+export function coverFileExists(rel: string, dir = COVER_DIR): boolean {
+  const clean = rel.replace(/^data\/covers\//, '');
+  if (!clean || clean.includes('..')) return false;
+  return existsSync(join(dir, clean));
+}
+
 export async function fillMissingCovers(
   entries: Array<{ url?: string | null; image?: string | null }>,
   opts: { max?: number } = {},
 ): Promise<number> {
   if (process.env.RADAR_NO_NET) return 0;
   exec('CREATE TABLE IF NOT EXISTS covers (url TEXT PRIMARY KEY, path TEXT NOT NULL, fetched_at TEXT NOT NULL)');
+  // 失败负缓存：403/超时/没有 og:image 的站点没必要每天再撞一次，48 小时内跳过。
+  exec('CREATE TABLE IF NOT EXISTS cover_fail (url TEXT PRIMARY KEY, at TEXT NOT NULL)');
+  const FAIL_TTL = 48 * 3600_000;
   mkdirSync(COVER_DIR, { recursive: true });
 
   const budget = opts.max ?? MAX_PER_RUN;
+  const failed = new Map<string, number>();
+  for (const r of q<{ url: string; at: string }>('SELECT url, at FROM cover_fail')) {
+    failed.set(r.url, Date.parse(r.at));
+  }
   let done = 0;
   let tried = 0;
 
   for (const e of entries) {
     if (done >= budget || tried >= budget * 3) break;
     const page = (e.url ?? '').trim();
-    if (!page || (e.image ?? '').trim()) continue;
+    const local = (e.image ?? '').trim();
+    // 远程图直接可用；只有「本地 data/covers/ 路径」才需要在盘上确实存在。
+    // 这一步不能只看 e.image 非空就跳过：新 runner 恢复了 DB 缓存但没带图片文件时，
+    // 条目里仍然写着 data/covers/xxx.jpg，跳过就永远不会补图。
+    if (local && !local.startsWith('data/covers/')) continue;
+    if (local.startsWith('data/covers/') && coverFileExists(local)) continue;
+    if (!page) continue;
     if (SKIP_HOSTS.some((h) => page.includes(h))) continue;
 
     const cached = q<{ path: string }>('SELECT path FROM covers WHERE url = ?', page)[0];
     if (cached) {
-      e.image = cached.path;
-      done++;
-      continue;
+      // 缓存命中的前提是文件真的在盘上：Actions 新 runner 会恢复 radar.db，
+      // 但 app/public/data/covers/ 是空的，直接信 DB 就会让 gh-pages 缺图、前端 404。
+      const rel = cached.path.replace(/^data\/covers\//, '');
+      if (coverFileExists(rel)) {
+        e.image = cached.path;
+        done++;
+        continue;
+      }
     }
+
+    const lastFail = failed.get(page);
+    if (lastFail && Date.now() - lastFail < FAIL_TTL) continue;
 
     tried++;
     const html = await get(page, 8000);
-    if (!html) continue;
+    if (!html) {
+      recordFail(page);
+      continue;
+    }
     const text = (await html.text()).slice(0, 400_000);
     const img = ogImageOf(text, page);
-    if (!img) continue;
+    if (!img) {
+      recordFail(page);
+      continue;
+    }
 
     const bin = await get(img, 10_000);
-    if (!bin) continue;
+    if (!bin) {
+      recordFail(page);
+      continue;
+    }
     const type = bin.headers.get('content-type') ?? '';
-    if (!type.startsWith('image/')) continue;
+    if (!type.startsWith('image/')) {
+      recordFail(page);
+      continue;
+    }
     const buf = Buffer.from(await bin.arrayBuffer());
-    if (!buf.length || buf.length > MAX_BYTES) continue;
+    if (!buf.length || buf.length > MAX_BYTES) {
+      recordFail(page);
+      continue;
+    }
 
     const name = createHash('sha1').update(page).digest('hex').slice(0, 16) + extOf(type, img);
     const abs = join(COVER_DIR, name);
-    if (!existsSync(abs)) writeFileSync(abs, buf);
+    writeFileSync(abs, buf);
 
     const rel = `data/covers/${name}`;
     exec('INSERT OR REPLACE INTO covers (url, path, fetched_at) VALUES (?, ?, ?)', page, rel, nowIso());
+    exec('DELETE FROM cover_fail WHERE url = ?', page);
+    failed.delete(page);
     e.image = rel;
     done++;
     await new Promise((r) => setTimeout(r, 250));
   }
   return done;
+
+  function recordFail(url: string) {
+    exec('INSERT OR REPLACE INTO cover_fail (url, at) VALUES (?, ?)', url, nowIso());
+    failed.set(url, Date.now());
+  }
 }

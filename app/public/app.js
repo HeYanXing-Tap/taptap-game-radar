@@ -475,7 +475,6 @@ function card(e, passing, lead, prevSrc, radar, ctx = {}) {
   const watchTag = e.watch ? '<span class="watchtag">编辑部圈过</span>' : '';
   // 今日焦点不再单独占一个大框——它和抢跑池说的是同一批游戏。
   // 改成卡片上的一枚角标，既省版面，也不会让人以为上面和下面是两批东西。
-  const focusTag = ctx.focus ? '<span class="focustag">★ 今日焦点</span>' : '';
 
   const headline = isGame ? (e.games && e.games[0]) || e.title : e.title;
   // 重点游戏把游戏名当标题、原文章标题退成一行出处；选题则相反。
@@ -488,7 +487,7 @@ function card(e, passing, lead, prevSrc, radar, ctx = {}) {
   // 没有图就不占位：空盒子比没图更难看（留白会让整行像缺了一块）。
   const cover = isGame && img
     ? `<div class="cover"><img src="${esc(img)}" alt="" loading="lazy"
-         onerror="this.closest('.row').classList.add('nocover');this.remove()" /></div>`
+         onerror="const p=this.closest('.row');p.classList.add('nocover');this.remove();if(!p.querySelector('.gnc')){const s=document.createElement('span');s.className='gnc';s.textContent='NO COVER';p.appendChild(s)}" /></div>`
     : '';
 
   // 进池的作品按「池内分数」排（抢跑看 B站+背书、首发看口碑+日增、黑马看涨速），
@@ -509,7 +508,7 @@ function card(e, passing, lead, prevSrc, radar, ctx = {}) {
       <h3><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(headline)}</a></h3>
       ${cleanVerdict(e.verdict) ? `<p class="v">${esc(cleanVerdict(e.verdict))}</p>` : ''}
       <div class="m">
-        ${focusTag}${watchTag}${stage}
+        ${watchTag}${stage}
         ${e.source_name && e.source_name !== prevSrc ? `<span class="src">${esc(e.source_name)}${tierBadge}</span>` : ''}
         <span>${e.published_at ? relTime(e.published_at) : e.rank ? `榜 #${e.rank}` : '时间未知'}</span>
         ${ctx.rank != null ? `<span class="pts">${Math.round(num)} 分</span>` : ''}${heat}${also}
@@ -562,7 +561,7 @@ function drawerHtml(e, rank) {
       (img
         ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer"
             data-fallback="${esc(e.image || '')}"
-            onerror="const f=this.dataset.fallback;if(f&&this.src!==f){this.src=f}else{this.parentNode.classList.add('nocover');this.remove()}" />`
+            onerror="const f=this.dataset.fallback,p=this.parentNode;if(f&&this.src!==f){this.src=f}else{p.classList.add('nocover');this.remove();if(!p.querySelector('.gnc')){const s=document.createElement('span');s.className='gnc';s.textContent='NO COVER';p.appendChild(s)}}" />`
         : '') +
       `<span class="dph">${esc(name)}</span></div>` +
       `<div class="dhead"><h2>${esc(name)}</h2><div class="dmeta">${chips}</div></div>` +
@@ -735,7 +734,6 @@ function gameCard(e, ctx = {}) {
 
   // 身份标签最多两个、绝不换行：只留「它是什么」，不留「什么时候抓的」。
   const tags = [];
-  if (ctx.focus) tags.push('<span class="focustag">★ 今日焦点</span>');
   const verdictText = String(sum || '') + ' ' + String(e.title || '');
   let identity = null;
   // 年龄标签优先级最高：stage_label 已经按最新事实刷新过，而 verdict 是打分那一刻的旧文案，
@@ -754,12 +752,12 @@ function gameCard(e, ctx = {}) {
   const footL = e.source_name || '';
 
   return `
-  <article class="gc${ctx.fresh ? ' fresh' : ''}${starred ? ' starred' : ''}${hidden ? ' ishidden' : ''}" data-id="${e.item_id}"${ctx.rank != null ? ` data-rank="${ctx.rank}"` : ''}>
+  <article class="gc${ctx.fresh ? ' fresh' : ''}${starred ? ' starred' : ''}${hidden ? ' ishidden' : ''}${e.is_new ? ' isnew' : ''}" data-id="${e.item_id}"${ctx.rank != null ? ` data-rank="${ctx.rank}"` : ''}>
     <div class="gcover${img ? '' : ' nocover'}">
       ${img
         ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer"
           data-fallback="${esc(e.image || '')}"
-          onerror="const f=this.dataset.fallback;if(f&&this.src!==f){this.src=f}else{this.parentNode.classList.add('nocover');this.remove()}" />`
+          onerror="const f=this.dataset.fallback,p=this.parentNode;if(f&&this.src!==f){this.src=f}else{p.classList.add('nocover');this.remove();if(!p.querySelector('.gnc')){const s=document.createElement('span');s.className='gnc';s.textContent='NO COVER';p.appendChild(s)}}" />`
         : ''}
       <span class="gph">${esc(name)}</span>
       ${!img ? '<span class="gnc">NO COVER</span>' : ''}
@@ -937,7 +935,7 @@ async function renderBoard(radar) {
       (unpooled
         ? `<div class="poolhead"><span class="ph-t">全部</span><span class="ph-c">${list.length} 款</span></div>` +
           `<div class="grid">` +
-          (() => { let fc = 0; return list.map((e, i) => gameCard(e, { focus: focusIds.has(e.item_id) && fc++ < 2, rank: i + 1 })).join(''); })() +
+          (() => { let fc = 0; return list.map((e, i) => gameCard(e, { rank: i + 1 })).join(''); })() +
           `</div>`
         : '') +
       stages
@@ -960,7 +958,7 @@ async function renderBoard(radar) {
             headHtml +
             `<div class="grid">` +
             // 焦点标只在每池最靠前的 1–2 款上挂：全员挂等于没标
-            (() => { let fc = 0; return rows.map((e, i) => gameCard(e, { focus: focusIds.has(e.item_id) && fc++ < 2, rank: i + 1 })).join(''); })() +
+            (() => { let fc = 0; return rows.map((e, i) => gameCard(e, { rank: i + 1 })).join(''); })() +
             `</div>`
           );
         })

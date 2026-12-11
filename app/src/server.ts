@@ -78,7 +78,9 @@ export function serve(): void {
         return json(res, 200, focus);
       }
 
-      if (path === '/api/game-focus') return json(res, 200, buildGameFocus());
+      // 只读：焦点接口以前每请求都会重算并写 pool_seen，前端刷新一次就可能改变 is_new。
+      // 现在导出时已经算好，接口只做查询。
+      if (path === '/api/game-focus') return json(res, 200, buildGameFocus(4, undefined, { write: false }));
       if (path === '/api/rising') return json(res, 200, rising({ days: 7, minReviews: 10, limit: 12 }));
 
       if (path === '/api/digests') return json(res, 200, listDigests());

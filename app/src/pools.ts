@@ -101,7 +101,13 @@ export interface PoolInput {
  * 分类 + 打分。硬过滤先行（不合格直接返回 null），再按池算分。
  * 返回 null 的条目仍会留在「全部候选」里，只是不进三池。
  */
+// AI 判语里已经把话说死的（「不进入选品队列」「不在引进射程内」），不该再占池子名额。
+// 只认明确的否定结论，避免误伤「优先级低」这种留有余地的说法。
+const AI_EXCLUDE = /不进入(?:重点|选品)?队列|不进(?:重点|选品)?池|不在.{0,12}(?:引进|选品)?(?:射程|能力边界)内|不(?:建议|适合)(?:引进|跟进|入池)/;
+
 export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | null {
+  // 判语说不进队列的，连「未发售/首发」都不进——否则会出现「文案说不进，分池排第 2」。
+  if (e.verdict && AI_EXCLUDE.test(e.verdict)) return null;
   const labelText = `${e.game_key || ''} ${e.games?.[0] || ''} ${e.title || ''}`;
   // 年货换皮：每年一作的体育/竞速/舞蹈授权作，不是「发掘」对象。
   // 不按发行商拦——大厂的全新 IP 仍然要进来。
@@ -345,11 +351,19 @@ export interface FreshInput {
  * 「新游首曝」的信号词：这一池要的是「刚冒出来的新作品」，
  * 不是某款已上市游戏又出了什么新闻（起诉、销量、外设传闻都不算）。
  */
-const REVEAL_HINT = /(公开|公布|宣布|首曝|首度|首次|亮相|预告|新作|发表|定档|将于|发售|上线|试玩|Demo|抢先|演示|预告片)/i;
+// 注意不要把裸词「发售 / 上线」放进信号词：已发售新闻（"正式发售 / 首周销量"）也会命中，
+// 反而把刚上市的作品放进「创意新游」。定档 / 将于 / 试玩 这些才明确指向「还没上市」。
+const REVEAL_HINT = /(公开|公布|宣布|首曝|首度|首次|亮相|预告|新作|发表|定档|将于|试玩|Demo|抢先|演示|预告片)/i;
 // 「创意新游」的负面词一票否决：出现这些词说明这条讲的是老游戏的服务终止、版本更新或纠纷，
 // 不是「刚露面的新点子」。宁可漏一个，也不要把停服公告、联动公告当成选品线索。
 const FRESH_VETO =
   /(停服|关服|停运|下架|周年|联动|更新|补丁|DLC|赛季|道歉|网暴|起诉|裁员|删减|翻车|玩家崩溃)/i;
+// 已发售 / 口碑 / 热度类词：这些是「作品已经上市了」的铁证，一票否决。
+// 以前只靠 Steam 事实判断，没有 appid 的稿子（4Gamer/Xbox Wire 这类）就会漏成「新游」。
+const FRESH_SOLD =
+  /(正式发售|已发售|发售后|现已发售|今日发售|好评率|差评|褒贬不一|同时在线|在线峰值|销量|畅销榜|热门榜|登顶)/i;
+// 老 IP 重制 / 复刻：不是我们要找的「新点子」，也一票否决。
+const FRESH_REMAKE = /(重制版|重制|复刻|高清版|Remake|Remaster)/i;
 // 没有 Steam「尚未发售」实锤时，标题/摘要必须命中新游信号词：
 // 否则纯手游、已发售老游戏（Steam 库查不到 = 我们以为它没上架）会被当成新游塞进来。
 const FRESH_POSITIVE =
@@ -377,6 +391,8 @@ export function buildFreshPicks(topics: BoardEntry[], input: FreshInput, limit =
     // 负面词一票否决：停服/联动/补丁/道歉/删减这类都是「老游戏有动静」，不是新游
     const rawText = `${e.title ?? ''} ${e.title_zh ?? ''} ${e.summary ?? ''}`;
     if (FRESH_VETO.test(rawText)) continue;
+    if (FRESH_SOLD.test(rawText)) continue;
+    if (FRESH_REMAKE.test(rawText)) continue;
     // 必须是「明确单一游戏名」：两个以上名字说明这条讲的是对比/合集，不适合当选品线索。
     const names = (e.games ?? []).map(usableGameName).filter((x): x is string => !!x);
     if (names.length !== 1) continue;
