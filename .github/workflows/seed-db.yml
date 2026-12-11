@@ -1,0 +1,18 @@
+name: seed-db
+# 一次性：把内部仓 Release 里的种子库写进本仓 Actions 缓存，之后日常工作流会直接用上。
+on: workflow_dispatch
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取种子库
+        env:
+          GH_TOKEN: ${{ secrets.SEED_TOKEN }}
+        run: |
+          mkdir -p .cache-db
+          gh release download db-seed-20261211 --repo taptap/game-radar-internal --pattern radar.db -D .cache-db
+          ls -la .cache-db
+      - uses: actions/cache/save@v4
+        with:
+          path: .cache-db/radar.db
+          key: radar-db-seed-${{ github.run_id }}
