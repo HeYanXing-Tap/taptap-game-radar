@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_ROOT } from './config.ts';
+import { APP_ROOT, GAME_BLOCK_NAMES, isAnnualFranchise } from './config.ts';
 
 import { board } from './pipeline.ts';
 import { buildFreshPicks, buildPools, normName } from './pools.ts';
@@ -77,21 +77,140 @@ export function buildGameFocus(limit = 4, hype?: Map<string, HypeHit>, opts: { w
   return picked.map((e) => ({ ...e, why: e.pool_why, total: e.stage_score ?? e.total, pass: true }));
 }
 
-/** 评价数增幅（appid → ratio）。优先 7 天；快照不够 7 天时退到 3 天，避免冷启动期涨速全空。 */
-function growthMap(): Map<number, number> {
+/**
+ * 把 `rising()` 的增量比（0.2 = 涨 20%）转成倍数（1.2 = 涨 20%）。
+ *
+ * 这里曾经直接存 ratio，而 `pools.ts` 按倍数口径写的是 `g >= 1.15` / `(g - 1) * 100%`，
+ * 结果游戏要涨 115% 才够得着黑马池——线上涨速条件因此长期是死的。转换只在这一处做。
+ */
+export function growthFromRising(rows: Array<{ appid: number; ratio: number }>): Map<number, number> {
   const map = new Map<number, number>();
-  for (const r of rising({ days: 7, minReviews: 1, limit: 2000 })) {
-    if (r.appid && Number.isFinite(r.ratio)) map.set(Number(r.appid), Number(r.ratio));
+  for (const r of rows) {
+    const id = Number(r.appid);
+    if (!id || !Number.isFinite(r.ratio)) continue;
+    map.set(id, 1 + Number(r.ratio));
   }
+  return map;
+}
+
+/** 评价数增幅（appid → 倍数，1.2 = 涨 20%）。优先 7 天；快照不够 7 天时退到 3 天，避免冷启动期涨速全空。 */
+export function growthMap(): Map<number, number> {
+  const map = growthFromRising(rising({ days: 7, minReviews: 1, limit: 5000 }));
   // 3 天口径只补 7 天没算出来的：跨度至少 2 天，否则「隔一天涨了 20%」会被当成周涨速放大。
-  for (const r of rising({ days: 3, minReviews: 1, limit: 2000 })) {
+  for (const r of rising({ days: 3, minReviews: 1, limit: 5000 })) {
     const id = Number(r.appid);
     if (!id || map.has(id) || !Number.isFinite(r.ratio)) continue;
     const span = (Date.parse(r.dayTo) - Date.parse(r.dayFrom)) / 86_400_000;
     if (span < 2) continue;
-    map.set(id, Number(r.ratio));
+    map.set(id, 1 + Number(r.ratio));
   }
   return map;
+}
+
+export interface RisingOut {
+  appid: number;
+  name: string;
+  dayFrom: string;
+  dayTo: string;
+  spanDays: number;
+  reviewsFrom: number;
+  reviewsTo: number;
+  reviewsDelta: number;
+  ratio: number;
+  score: number;
+  playsFrom: number | null;
+  playsTo: number | null;
+}
+
+/**
+ * 「上升最快」的筛选与排序（纯函数，方便自检）。
+ *
+ * 线上旧口径只按 ratio 排，导致 311→312（+0.3%）也能上榜，而 3000→3600（+20%）
+ * 反而排后面。这里改成两件事：
+ *   1) 硬门槛：净增 ≥15 条且涨幅 ≥5%，把噪声直接删掉；
+ *   2) 排序用平滑涨幅 `delta / (from + 50)`：50 条的基数加 15 条 = 0.18，
+ *      3000 条加 600 条 = 0.38，小基数不会被放大成假爆款。
+ */
+export function rankRising(
+  rows: RisingOut[],
+  opts: { minDelta?: number; minRatio?: number; limit?: number } = {}
+): RisingOut[] {
+  const minDelta = opts.minDelta ?? 15;
+  const minRatio = opts.minRatio ?? 0.05;
+  const limit = opts.limit ?? 12;
+  return rows
+    .filter((r) => r.reviewsDelta >= minDelta && r.ratio >= minRatio)
+    .map((r) => ({ ...r, score: r.reviewsDelta / (r.reviewsFrom + 50) }))
+    .sort((a, b) => b.score - a.score || b.reviewsDelta - a.reviewsDelta || b.ratio - a.ratio)
+    .slice(0, limit);
+}
+
+/** 作品的上线天数（从 games.meta_json 的 releaseDate 推）。拿不到就返回 null。 */
+function ageOfAppids(appids: number[]): Map<number, number | null> {
+  const out = new Map<number, number | null>();
+  if (!appids.length) return out;
+  const now = Date.now();
+  for (let i = 0; i < appids.length; i += 400) {
+    const chunk = appids.slice(i, i + 400);
+    const rows = q<{ steam_appid: string | null; meta_json: string | null }>(
+      `SELECT steam_appid, meta_json FROM games WHERE steam_appid IN (${chunk.map(() => '?').join(',')})`,
+      ...chunk.map(String)
+    );
+    for (const row of rows) {
+      const id = Number(row.steam_appid);
+      if (!id) continue;
+      let meta: { releaseDate?: string | null; comingSoon?: boolean } = {};
+      try {
+        meta = JSON.parse(row.meta_json || '{}');
+      } catch {
+        /* 坏 JSON 当没有日期 */
+      }
+      const rel = meta.releaseDate ? Date.parse(meta.releaseDate) : NaN;
+      out.set(id, Number.isFinite(rel) ? Math.floor((now - rel) / 86_400_000) : null);
+    }
+  }
+  return out;
+}
+
+/** 已上线 ≤180 天、起始评价 ≤2 万、不是黑名单/年货——「上升最快」只该收这类作品。 */
+function risingEligible(row: RisingOut, age: number | null): boolean {
+  if (age === null || age < 0 || age > 180) return false;
+  if (row.reviewsFrom > 20_000) return false;
+  const name = row.name || '';
+  if (isAnnualFranchise(name)) return false;
+  const lower = name.toLowerCase();
+  if (GAME_BLOCK_NAMES.some((b) => b && lower.includes(b.toLowerCase()))) return false;
+  return true;
+}
+
+/**
+ * 产出 rising.json：主榜（7 天口径）+ 新游短窗兜底（2–6 天）+ 硬门槛 + 平滑排序。
+ *
+ * 兜底只补主榜没有的 appid：刚发售一周内的作品没有 7 天前基线，若不放进来，
+ * 《酒鬼女神》这类「发售三天涨 40%」的爆款会在最该看到的时候缺席。
+ */
+export function risingForExport(limit = 12): RisingOut[] {
+  const main = rising({ days: 7, minReviews: 1, limit: 5000 });
+  const seen = new Set(main.map((r) => r.appid));
+  const shortWindow = rising({ days: 7, minReviews: 1, limit: 5000, baseline: 'earliest' }).filter(
+    (r) => !seen.has(r.appid) && r.spanDays >= 2 && r.spanDays <= 6
+  );
+  const all: RisingOut[] = [...main, ...shortWindow].map((r) => ({ ...r, score: 0 }));
+  const ages = ageOfAppids(all.map((r) => r.appid));
+  const eligible = all.filter((r) => risingEligible(r, ages.get(r.appid) ?? null));
+  return rankRising(eligible, { limit });
+}
+
+/** 当前三池 + watch 的 appid（给「每日快照名单」用；不写文件、不花钱）。 */
+export async function currentPoolAppids(hype?: Map<string, HypeHit>): Promise<number[]> {
+  const all = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true });
+  const pools = buildPools(all, { growth: growthMap(), hype }, watchAppids());
+  const ids = new Set<number>();
+  for (const e of [...pools.upcoming, ...pools.launch, ...pools.surge, ...pools.watch]) {
+    const id = Number(e.appid);
+    if (Number.isInteger(id) && id > 0) ids.add(id);
+  }
+  return [...ids];
 }
 
 /** 这款游戏我们最早什么时候见过的（用于冷启动时把「老面孔」的首次进池时间回填）。 */
@@ -365,7 +484,7 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
 
   // 涨幅榜：绝对值榜被 3A 占满，涨幅才是「刚起来」的信号。
   // 需要几天快照才有数据，所以空数组是正常状态，前端据此隐藏整块。
-  const risingRows = rising({ days: 7, minReviews: 10, limit: 12 });
+  const risingRows = risingForExport(12);
   write('rising.json', risingRows);
   counts.rising = risingRows.length;
 

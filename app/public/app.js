@@ -708,11 +708,17 @@ async function getRising() {
 
 function risingStrip(rows) {
   if (!rows || !rows.length) return '';
-  const rowOf = (r) => `<a class="ris-row" href="https://store.steampowered.com/app/${r.appid}/" target="_blank" rel="noopener">
+  // 每行写清楚「近几天 · 净增几条（起点 → 终点）」：
+  // 只给一个百分比，读者没法判断是 10→11 条还是 3000→3330 条。
+  const rowOf = (r) => {
+    const span = Number(r.spanDays) || 7;
+    const delta = Number(r.reviewsDelta) || 0;
+    return `<a class="ris-row" href="https://store.steampowered.com/app/${r.appid}/" target="_blank" rel="noopener">
       <span class="ris-p">+${Math.round((r.ratio || 0) * 100)}%</span>
       <span class="ris-n">${esc(r.name || '')}</span>
-      <span class="ris-m">评价 ${r.reviewsFrom} → ${r.reviewsTo}</span>
+      <span class="ris-m">近 ${span} 天 +${delta} 条（${r.reviewsFrom} → ${r.reviewsTo}）</span>
     </a>`;
+  };
   return `
   <section class="ris">
     <div class="ris-head"><span class="ris-title">上升最快</span></div>

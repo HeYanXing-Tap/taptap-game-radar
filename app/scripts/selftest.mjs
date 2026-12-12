@@ -12,10 +12,11 @@ import { looksSame } from '../src/steam.ts';
 import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
-import { computeNewFlags, isNewWithin } from '../src/export.ts';
+import { computeNewFlags, growthFromRising, isNewWithin, rankRising } from '../src/export.ts';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -384,6 +385,66 @@ console.log('\n[11] 封面兜底');
 
 console.log('\n[12] stripHtml');
 ok('去脚本', stripHtml('<script>evil()</script>正文') === '正文');
+
+console.log('\n[13] 上升最快：快照 → 涨速 → 分池（端到端 · 临时库）');
+{
+  // 单位错位在这条链路上：rising 给 0.2（+20%），pools 按 1.2 判 g >= 1.15。
+  // 这里用临时库真写两天快照，把四段串起来跑一遍，防止再错回去。
+  const dir = mkdtempSync(join(tmpdir(), 'rising-'));
+  const dbUrl = new URL('../src/db.ts', import.meta.url).href;
+  const snapUrl = new URL('../src/snapshots.ts', import.meta.url).href;
+  const poolUrl = new URL('../src/pools.ts', import.meta.url).href;
+  const expUrl = new URL('../src/export.ts', import.meta.url).href;
+  const script = `
+    const { exec } = await import(${JSON.stringify(dbUrl)});
+    const { rising } = await import(${JSON.stringify(snapUrl)});
+    const { poolOf } = await import(${JSON.stringify(poolUrl)});
+    const { growthFromRising } = await import(${JSON.stringify(expUrl)});
+    exec('INSERT INTO games (name, steam_appid, first_at, last_at, meta_json) VALUES (?,?,?,?,?)',
+      'TestGame', '999', '2026-12-01T00:00:00Z', '2026-12-08T00:00:00Z', '{"releaseDate":"2026-11-01","reviews":120}');
+    exec('INSERT INTO snapshots (appid, day, name, reviews) VALUES (?,?,?,?)', 999, '2026-12-01', 'TestGame', 100);
+    exec('INSERT INTO snapshots (appid, day, name, reviews) VALUES (?,?,?,?)', 999, '2026-12-08', 'TestGame', 120);
+    const rows = rising({ days: 7, minReviews: 1, limit: 10, asOfDay: '2026-12-10' });
+    const row = rows[0] || null;
+    const g = growthFromRising(rows).get(999) ?? null;
+    const facts = '外部事实：Steam 页面为《TestGame》；已上线 40 天；累计评价数：1200；好评率：92%';
+    const base = {
+      item_id: 1, radar: 'game', title: 'TestGame 上线', url: 'https://store.steampowered.com/app/999/',
+      source_name: 'Steam 商店', role: 'platform', total: 80, score: {}, quality: 4,
+      published_at: '2026-12-01T00:00:00Z', fetched_at: '2026-12-01T00:00:00Z',
+      games: ['TestGame'], game_key: 'TestGame', appid: 999, verdict: '',
+      sources: 1, media: 0, heat: 0, facts, summary: '',
+    };
+    const p = poolOf(base, { growth: new Map([[999, g]]) });
+    console.log(JSON.stringify({ row, g, stage: p && p.stage, why: p && p.pool_why }));
+  `;
+  const raw = execFileSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '-e', script], {
+    env: { ...process.env, RADAR_DATA_DIR: dir },
+    encoding: 'utf8',
+  });
+  const res = JSON.parse(raw.trim().split('\n').pop());
+  ok('rising 算出 7 天净增 20 条、+20%', res.row && res.row.reviewsDelta === 20 && Math.abs(res.row.ratio - 0.2) < 1e-9,
+    JSON.stringify(res.row));
+  ok('rising 带出真实跨度 spanDays=7', res.row && res.row.spanDays === 7);
+  ok('growthFromRising 转成倍数 1.2（不是 0.2）', Math.abs(res.g - 1.2) < 1e-9, String(res.g));
+  ok('倍数口径下黑马池命中，文案写「7 天涨 20%」', res.stage === 'surge' && /7 天涨 20%/.test(res.why || ''),
+    JSON.stringify({ stage: res.stage, why: res.why }));
+}
+
+console.log('\n[14] 上升最快：噪声过滤与平滑排序');
+{
+  const mk = (name, from, to) => ({
+    appid: from, name, dayFrom: '2026-12-01', dayTo: '2026-12-08', spanDays: 7,
+    reviewsFrom: from, reviewsTo: to, reviewsDelta: to - from, ratio: (to - from) / from,
+    score: 0, playsFrom: null, playsTo: null,
+  });
+  const noise = rankRising([mk('噪声', 311, 312), mk('真起量', 300, 500)], { limit: 10 });
+  ok('净增 <15 条的噪声被剔除', !noise.some((r) => r.name === '噪声'));
+  const slow = rankRising([mk('慢涨', 10000, 10300), mk('真起量', 300, 500)], { limit: 10 });
+  ok('涨幅 <5% 的慢涨被剔除', !slow.some((r) => r.name === '慢涨'));
+  const order = rankRising([mk('小基数', 10, 20), mk('真起量', 300, 500)], { minDelta: 0, minRatio: 0, limit: 10 });
+  ok('平滑排序：300→500 排在 10→20 之前', order[0]?.name === '真起量', order.map((r) => r.name).join(','));
+}
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);

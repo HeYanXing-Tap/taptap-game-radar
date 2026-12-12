@@ -66,7 +66,8 @@ function growthMapAsOf(asOf: number): Map<number, number> {
   const map = new Map<number, number>();
   const day = new Date(asOf).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
   for (const r of rising({ days: 7, minReviews: 1, limit: 2000, asOfDay: day })) {
-    if (r.appid && Number.isFinite(r.ratio)) map.set(Number(r.appid), Number(r.ratio));
+    // pools.ts 按「倍数」口径（1.2 = 涨 20%），rising 给的是增量比（0.2），这里补齐
+    if (r.appid && Number.isFinite(r.ratio)) map.set(Number(r.appid), 1 + Number(r.ratio));
   }
   return map;
 }

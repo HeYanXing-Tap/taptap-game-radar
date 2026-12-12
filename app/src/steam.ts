@@ -186,8 +186,11 @@ export async function appDetails(appid: string): Promise<DetailsOut> {
     negative: null as number | null,
     topRank: null as { rank: number; peak: number } | null,
     publishers: [] as string[],
+    /** 本次请求的 HTTP 状态：补评价要用它识别 429（频控），0 = 网络层失败。 */
+    status: 0 as number,
   };
   const r = await politeFetch(`https://store.steampowered.com/api/appdetails?appids=${appid}&cc=cn&l=schinese`);
+  out.status = r.status;
   if (!r.ok) return out;
   try {
     const parsed = JSON.parse(r.body) as Record<string, { success?: boolean; data?: Record<string, unknown> }>;

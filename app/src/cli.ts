@@ -10,11 +10,11 @@ import { cluster, computeHeat, mergeTopTopicEvents } from './cluster.ts';
 import { scorePending, board, recordRun } from './pipeline.ts';
 import { resolveForPending, watchGames } from './steam.ts';
 import { translatePending } from './translate.ts';
-import { recordTodayFromCache, rising } from './snapshots.ts';
+import { activeTrackAppids, recordTodayFromCache, refreshReviews, rising } from './snapshots.ts';
 import { calibrate, formatCalibration, loadLabels } from './calibrate.ts';
 import { prescreenQueue } from './prescreen.ts';
 import { buildDigest, replayDigests } from './digest.ts';
-import { exportStatic, prune } from './export.ts';
+import { currentPoolAppids, exportStatic, prune } from './export.ts';
 import { serve } from './server.ts';
 import { closeDb, exec, log, nowIso, q } from './db.ts';
 import { hasLlm } from './config.ts';
@@ -284,9 +284,25 @@ async function main(): Promise<void> {
       } catch (e) {
         log(`前排归并失败，跳过：${(e as Error).message}`);
       }
-      // 每天记一份评价数/在线/播放的快照，攒够几天才能算「谁在涨」
+      // 每天记一份评价数/在线/播放的快照，攒够几天才能算「谁在涨」。
+      // 名单不再是「最近更新的 500 款」：先算当前三池，再并上 watch / 近 30 天入池 /
+      // 已发售 ≤180 天的作品（上限 300）。全量轮还要先把这批评价补新，否则快照里九成是 null。
       step('记录当日快照（曲线监测用）');
-      const snap = recordTodayFromCache();
+      let snap = 0;
+      try {
+        const active = activeTrackAppids({ poolAppids: await currentPoolAppids(await hypeAll()) });
+        if (!light) {
+          const rv = await refreshReviews(active, { limit: 180 });
+          log(
+            `   刷新评价 ${rv.ok}/${rv.asked} 款（失败 ${rv.failed}，今日已刷 ${rv.skipped}${rv.aborted ? '，遇 429 提前中止' : ''}）`
+          );
+        }
+        snap = recordTodayFromCache(active);
+        log(`   追踪名单 ${active.length} 款，写入快照 ${snap} 行`);
+      } catch (e) {
+        snap = recordTodayFromCache();
+        log(`   快照异常，退回全库口径：${(e as Error).message}`);
+      }
       step('日报');
       const d = await buildDigest();
       recordRun(light ? 'run-light' : 'run', started, { collect: c, discover: dc, bili: bc, cluster: cl, translate: tr, prescreen: { topic: pt, game: pg }, topic: t, game: g, topMerge: mt, snapshot: { rows: snap }, digest: { topicCount: d.topicCount, gameCount: d.gameCount }, llm: stats });
@@ -334,8 +350,12 @@ async function main(): Promise<void> {
 
     case 'snapshot': {
       // 单独跑一次当日快照（正常由 run 触发，这里是补跑用）
-      const n = recordTodayFromCache();
-      log(`快照写入 ${n} 条`);
+      const active = activeTrackAppids({ poolAppids: await currentPoolAppids(await hypeAll()) });
+      const rv = await refreshReviews(active, { limit: flag('limit') ? Number(flag('limit')) : 180 });
+      const n = recordTodayFromCache(active);
+      log(
+        `刷新评价 ${rv.ok}/${rv.asked} 款（失败 ${rv.failed}${rv.aborted ? '，遇 429 提前中止' : ''}），追踪名单 ${active.length} 款，快照写入 ${n} 条`
+      );
       return;
     }
 
