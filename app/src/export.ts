@@ -13,7 +13,7 @@ import { computeHeat } from './cluster.ts';
 import { getDigest, listDigests } from './digest.ts';
 import { allSources } from './sources.ts';
 import { buildWeeklyArchive } from './archive.ts';
-import { db, q } from './db.ts';
+import { db, exec, q } from './db.ts';
 import { displayScore, diversify } from './rank.ts';
 import type { Radar } from './types.ts';
 
