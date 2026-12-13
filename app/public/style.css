@@ -720,6 +720,7 @@ button { font-family: inherit; }
 .md .dsub a { color: var(--accent); }
 
 /* ── 存档：按周复盘双栏看板 ─────────────────────────────── */
+.archbar { display: flex; justify-content: flex-end; margin-bottom: 14px; }
 .wbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
 .wchip {
   padding: 6px 14px;

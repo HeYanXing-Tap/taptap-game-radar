@@ -1062,12 +1062,10 @@ async function renderArchive() {
       return;
     }
     const cur = weeks.find((w) => w.key === state.week) ?? weeks[0];
-    const chips = weeks
-      .map(
-        (w) =>
-          `<button class="wchip${w.key === cur.key ? ' on' : ''}" data-week="${esc(w.key)}">${esc(w.label)}</button>`
-      )
-      .join('');
+    // 周切换收进右上角一个下拉：一排胶囊太占地方，也容易和顶部导航抢注意力。
+    const weekSel = `<select class="sel" data-weeksel aria-label="选择复盘周">${weeks
+      .map((w) => `<option value="${esc(w.key)}"${w.key === cur.key ? ' selected' : ''}>${esc(w.label)}</option>`)
+      .join('')}</select>`;
 
     const groups = cur.topics
       .map((g, i) => {
@@ -1166,7 +1164,7 @@ async function renderArchive() {
       .join('');
 
     el.innerHTML = `
-      <div class="wbar">${chips}</div>
+      <div class="archbar">${weekSel}</div>
       <div class="wk">
         <section class="wk-col">
           <div class="wk-head">重点新闻复盘<span>${cur.counts.groups} 组 / ${cur.counts.topics} 条</span></div>
@@ -1182,9 +1180,9 @@ async function renderArchive() {
         ${rawRows || '<div class="empty">这一周的日报还没生成</div>'}
       </details>`;
 
-    el.querySelectorAll('.wchip').forEach((b) =>
-      b.addEventListener('click', () => {
-        state.week = b.dataset.week;
+    el.querySelectorAll('[data-weeksel]').forEach((sel) =>
+      sel.addEventListener('change', () => {
+        state.week = sel.value;
         renderArchive();
       })
     );
