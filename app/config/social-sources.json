@@ -1,0 +1,114 @@
+{
+  "_comment": "推特素材（social）独立信源。改这里不用动代码；YouTube 走 Atom RSS（UULF<去 UC 的 channelId> 过滤 Shorts），B 站走仓库内已有的 wbi 封装，泛极客走 RSS。",
+  "youtube": [
+    {
+      "id": "ign",
+      "name": "IGN",
+      "channelId": "UCOmcA3f_RrH6b9NmcNa4tdg"
+    },
+    {
+      "id": "gamespot",
+      "name": "GameSpot",
+      "channelId": "UC5CE6nbu1tjSGha-a_cHAFA"
+    },
+    {
+      "id": "playstation",
+      "name": "PlayStation",
+      "channelId": "UC-2Y8dQb0S6DtpxNgAKoJKA"
+    },
+    {
+      "id": "xbox",
+      "name": "Xbox",
+      "channelId": "UCjBp_7RuDBUYbd1LegWEJ8g"
+    },
+    {
+      "id": "nintendo",
+      "name": "Nintendo of America",
+      "channelId": "UCGIY_O-8vW4rfX98KlMkvRg"
+    },
+    {
+      "id": "pcgamer",
+      "name": "PC Gamer",
+      "channelId": "UCk2ipH2l8RvLG0dr-rsBiZw"
+    },
+    {
+      "id": "gematsu",
+      "name": "Gematsu",
+      "channelId": "UCcaswDIh-nrXYofcYQm6KTg"
+    },
+    {
+      "id": "devolver",
+      "name": "Devolver Digital",
+      "channelId": "UCSc6s-ZJXKlSQr51dsox34g"
+    },
+    {
+      "id": "wholesome",
+      "name": "Wholesome Games",
+      "channelId": "UCKMkV9T20tUOBqwsi5xh7HA"
+    }
+  ],
+  "bili": {
+    "_comment": "三层捕捞：热门/排行榜扫雷 + 关键词定向反搜 + 官方 UID 白名单。UID 白名单随时可加（实测 200 且最近有投稿再入）。",
+    "keywords": [
+      "实机演示",
+      "首曝 PV",
+      "实机 PV",
+      "官方预告",
+      "概念实机",
+      "角色实机",
+      "测试招募",
+      "前瞻 PV"
+    ],
+    "minPlays": 30000,
+    "minPlaysFresh": 10000,
+    "freshHours": 6,
+    "uids": [
+      {
+        "mid": "401742377",
+        "name": "原神"
+      },
+      {
+        "mid": "161775300",
+        "name": "明日方舟"
+      },
+      {
+        "mid": "1636034895",
+        "name": "绝区零"
+      }
+    ],
+    "geekKeywords": [
+      "手搓 游戏",
+      "自制 外设",
+      "虚幻5 实机"
+    ],
+    "geekMinPlays": 20000
+  },
+  "geek": [
+    {
+      "id": "hackaday",
+      "name": "Hackaday",
+      "url": "https://hackaday.com/feed/"
+    },
+    {
+      "id": "soranews24",
+      "name": "SoraNews24",
+      "url": "https://soranews24.com/feed/"
+    },
+    {
+      "id": "arstechnica",
+      "name": "Ars Technica Gaming",
+      "url": "https://feeds.arstechnica.com/arstechnica/gaming"
+    },
+    {
+      "id": "rps",
+      "name": "Rock Paper Shotgun",
+      "url": "https://www.rockpapershotgun.com/feed"
+    }
+  ],
+  "limits": {
+    "maxCandidates": 260,
+    "scorePerRun": 50,
+    "exportMinTotal": 65,
+    "altUrlsPerCard": 3
+  }
+}

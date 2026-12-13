@@ -12,12 +12,15 @@ on:
     # 午间写 05:00 UTC = 北京 13:00，留出排程延迟与 10–15 分钟运行时间，
     # 保证 14:00 上班第一眼就能看到一版更新的。
     - cron: '17 4 * * *'
+    # 推特素材每 6 小时一轮（UTC 01/07/13/19 = 北京 09/15/21/03），
+    # 只跑 social：采集 + 预筛 + 打分 + 导出 social-*.json，约 3–5 分钟。
+    - cron: '7 */6 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'full=完整跑（默认）；light=只抓新资讯、跳过发现与运维'
+        description: 'full=完整跑（默认）；light=只抓新资讯；social=只更新推特素材'
         type: choice
-        options: [full, light]
+        options: [full, light, social]
         default: full
       ids:
         description: '定向重打：填条目 id（逗号分隔），只重打这几条、跳过整轮流程'
@@ -43,6 +46,8 @@ jobs:
     env:
       # 午间那轮（cron 17 4 * * *）与手动选 light 时走轻量流程
       LIGHT: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 4 * * *') || (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'light') }}
+      # 每 6 小时那轮只做推特素材：跳过 game/topic 的重型步骤，单轮 3–5 分钟。
+      SOCIAL_ONLY: ${{ (github.event_name == 'schedule' && github.event.schedule == '7 */6 * * *') || (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'social') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +85,7 @@ jobs:
       # 小黑盒没有可用的公开接口（要 _rnd 反爬 token），只能渲染页面再读 DOM。
       # 装一个 Chrome for Testing，路径通过 CHROME_BIN 传给抓取代码。
       - name: 安装 Chrome（小黑盒页面渲染用）
+        if: env.SOCIAL_ONLY != 'true'
         id: setup-chrome
         uses: browser-actions/setup-chrome@v1
         with:
@@ -91,7 +97,7 @@ jobs:
       # Steam 的「新品榜」看不见定档/改期/发售这类事件，但它们恰恰是
       # 「现在可以去谈」的时点。每天把库里已有 appid 的作品重新查一遍状态。
       - name: Steam 状态盯盘（定档 / 改期 / 发售）
-        if: env.LIGHT != 'true'
+        if: env.LIGHT != 'true' && env.SOCIAL_ONLY != 'true'
         working-directory: app
         run: node --disable-warning=ExperimentalWarning src/cli.ts watch --limit=120
 
@@ -99,7 +105,7 @@ jobs:
       # 所以把名单存进仓库，每天让机器去 Steam 查一遍，缺的就补进库。
       # appid 那份是不需要再搜名字的（名字会搜错，appid 不会）。
       - name: 补录编辑部圈过的作品
-        if: env.LIGHT != 'true'
+        if: env.LIGHT != 'true' && env.SOCIAL_ONLY != 'true'
         working-directory: app
         run: node --disable-warning=ExperimentalWarning src/cli.ts backfill --file=watch-appids.txt --namesfile=slack-games.txt
 
@@ -123,7 +129,7 @@ jobs:
         run: node --disable-warning=ExperimentalWarning scripts/diagnose-pools.mjs --ids=${{ inputs.ids }} --days=60
 
       - name: 抓取 → 聚簇 → 预筛 → 细评 → 日报（轻量模式跳过发现层）
-        if: inputs.ids == ''
+        if: inputs.ids == '' && env.SOCIAL_ONLY != 'true'
         working-directory: app
         env:
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
@@ -140,12 +146,14 @@ jobs:
       # 后来 games 表补上了 appid，facts 也不会自己变——每天重刷一遍近两周的高分条目，
       # 池子才不会一直被「Steam 未检索到」困住。纯网络请求，不调模型。
       - name: 补发行商（分池的大厂降权要用）
+        if: env.SOCIAL_ONLY != 'true'
         working-directory: app
         # 老记录里没有 publishers，而 lookupGame 有 14 天缓存，只能主动补。
         # 走 forced appid，不搜名字、不花模型；全量轮补 400 款、轻量轮补 150 款。
         run: node --disable-warning=ExperimentalWarning scripts/backfill-publishers.mjs --limit=${{ env.LIGHT == 'true' && 800 || 800 }} --gap=250
 
       - name: 刷新游戏外部事实（Steam + B站）
+        if: env.SOCIAL_ONLY != 'true'
         working-directory: app
         # 连 B 站热度一起强制重查（绕过 24 小时缓存）：相关性匹配改过之后，
         # 缓存里由「单关键词撞词」算出来的播放量必须整体作废，否则池子还会拿着旧脏数据。
@@ -157,7 +165,21 @@ jobs:
         # 分池要靠它判断「大厂自发行」；午间轻量轮省掉。
         run: node --disable-warning=ExperimentalWarning scripts/refresh-game-facts.mjs --days=14 --min=40 --bili=${{ env.LIGHT == 'true' && 'auto' || 'fresh' }} ${{ env.LIGHT == 'true' && '' || '--publishers=on' }}
 
+      # 推特素材：四路信源（YouTube 官方矩阵 / B 站三层 / 泛极客 / 现有媒体库）
+      # → 预筛 → 四维打分 → social-12/24/48.json。已打过分的不重跑。
+      # 每 6 小时单独跑一轮；full/light 轮也顺带刷一次，保证新实机 6 小时内上榜。
+      - name: 推特素材（social）采集 + 打分 + 导出
+        if: inputs.ids == ''
+        working-directory: app
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MAX_CALLS_PER_RUN: '160'
+        run: node --disable-warning=ExperimentalWarning src/cli.ts social --limit=48
+
       - name: 导出静态数据
+        if: env.SOCIAL_ONLY != 'true'
         working-directory: app
         env:
           # 前端「共创反馈 / 提信源」的链接要用仓库地址，不再写死个人 Pages
@@ -165,13 +187,13 @@ jobs:
         run: node --disable-warning=ExperimentalWarning src/cli.ts export
 
       - name: 清理过期条目（控制库体积）
-        if: env.LIGHT != 'true'
+        if: env.LIGHT != 'true' && env.SOCIAL_ONLY != 'true'
         working-directory: app
         run: node --disable-warning=ExperimentalWarning src/cli.ts prune --days=45
 
       # 跑完把库压实，让缓存里那份尽量小
       - name: 压实数据库
-        if: env.LIGHT != 'true'
+        if: env.LIGHT != 'true' && env.SOCIAL_ONLY != 'true'
         working-directory: app
         run: node --disable-warning=ExperimentalWarning src/cli.ts vacuum
 

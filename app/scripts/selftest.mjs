@@ -13,6 +13,7 @@ import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
 import { computeNewFlags, growthFromRising, isNewWithin, rankRising } from '../src/export.ts';
+import { BILI_SIGNAL, biliTitleGate, cnExclusiveGuess, decayFor, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isSecondHand, mergeCandidates, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
@@ -444,6 +445,92 @@ console.log('\n[14] 上升最快：噪声过滤与平滑排序');
   ok('涨幅 <5% 的慢涨被剔除', !slow.some((r) => r.name === '慢涨'));
   const order = rankRising([mk('小基数', 10, 20), mk('真起量', 300, 500)], { minDelta: 0, minRatio: 0, limit: 10 });
   ok('平滑排序：300→500 排在 10→20 之前', order[0]?.name === '真起量', order.map((r) => r.name).join(','));
+}
+
+
+console.log('\n[15] 推特素材：时效/标题闸/合并/衰减');
+{
+  const NOW = Date.parse('2026-12-13T12:00:00Z');
+  ok('47 小时内算在窗口内', withinHours('2026-12-11T13:00:00Z', 48, NOW) === true);
+  ok('49 小时前被剔除', withinHours('2026-12-11T11:00:00Z', 48, NOW) === false);
+  ok('未来 30 分钟的时钟误差仍放行', withinHours('2026-12-13T12:30:00Z', 48, NOW) === true);
+  ok('缺时间视为过期', withinHours(null, 48, NOW) === false);
+
+  ok('YouTube：Gameplay Trailer 放行且标记优先',
+    ytTitleGate('Halo: Firefight Gameplay Trailer').pass && ytTitleGate('Halo: Firefight Gameplay Trailer').prefer);
+  ok('YouTube：Podcast 直接淘汰', ytTitleGate('Weekly Podcast Ep.12').pass === false);
+  ok('YouTube：Review 直接淘汰', ytTitleGate('Full Review After 40 Hours').pass === false);
+
+  ok('B站：官方实机 PV 放行且像官方信号', biliTitleGate('《某某》首曝实机PV').pass && biliTitleGate('《某某》首曝实机PV').signal);
+  ok('B站：主播看反应被拦', biliTitleGate('主播看实机演示反应合集').pass === false);
+  ok('B站：逐帧解析被拦', biliTitleGate('逐帧解析这个实机预告').pass === false);
+
+  ok('合并键把 official/trailer/官方 这类噪声抹平',
+    socialMergeKey('Halo: Firefight Update — Official Trailer') === socialMergeKey('Halo Firefight Update'));
+  ok('繁简标题归一到同一个键',
+    socialMergeKey('小島秀夫 Official Trailer') === socialMergeKey('小岛秀夫'));
+
+  const full = socialTotal({ visual_hook: 5, punchiness: 5, shareability: 5, taptap_fit: 5 });
+  ok('四维满分折算 100', full === 100, String(full));
+  const mix = socialTotal({ visual_hook: 4, punchiness: 3, shareability: 3, taptap_fit: 2 });
+  ok('4/3/3/2 折算 62', mix === 62, String(mix));
+  ok('越界分数被夹住（6 分按 5 分、-1 按 0 分）', socialTotal({ visual_hook: 6, punchiness: 9, shareability: -1, taptap_fit: 5 }) === 75);
+
+  ok('0–6 小时衰减 1.0', decayFor(5) === 1.0);
+  ok('12 小时衰减 0.92', decayFor(12) === 0.92);
+  ok('30 小时衰减 0.78', decayFor(30) === 0.78);
+  ok('47 小时衰减 0.55', decayFor(47) === 0.55);
+
+  ok('标题像实机、却是非官方视频 → 判伪官方',
+    isFakeOfficial({ is_official_video: false, has_gameplay: true, bucket: 'gameplay' }) === true);
+  ok('官方实机不算伪官方',
+    isFakeOfficial({ is_official_video: true, has_gameplay: true, bucket: 'gameplay' }) === false);
+
+  const mk = (over) => ({
+    key: over.url || 'k', platform: 'youtube', mediaType: 'video', title: '', url: 'u', image: null,
+    gallery: [], altUrls: [], publishedAt: null, author: '', plays: 0, summary: '', sourceName: '', ...over,
+  });
+  const merged = mergeCandidates([
+    mk({ key: 'yt', platform: 'youtube', title: 'Halo Firefight Update Trailer', url: 'https://yt/1', image: 'https://img/yt.jpg', plays: 0 }),
+    mk({ key: 'bili', platform: 'bilibili', title: 'Halo Firefight Update 实机PV', url: 'https://bili/1', plays: 50000 }),
+  ]);
+  ok('同款跨平台合并成 1 条', merged.length === 1, String(merged.length));
+  ok('播放量高的 B 站成为主卡', merged[0] && merged[0].platform === 'bilibili');
+  ok('另一平台挂进 altUrls', merged[0] && merged[0].altUrls.some((a) => a.platform === 'youtube' && a.url === 'https://yt/1'));
+
+  const g = extractGallery('<meta property="og:image" content="/hero.jpg"><img src="/a.jpg"><img src="/logo.png"><img src="data:image/png;base64,x"><img src="/b.jpg">', 'https://example.com/post/1', 'https://cdn.example.com/cover.jpg');
+  ok('图集优先 og:image + 封面', g[0] === 'https://example.com/hero.jpg' && g[1] === 'https://cdn.example.com/cover.jpg', JSON.stringify(g));
+  ok('图集最多 4 张且剔除 logo/data URI', g.length <= 4 && !g.some((u) => /logo|data:/.test(u)), JSON.stringify(g));
+  ok('相对路径补成绝对地址', g.includes('https://example.com/a.jpg'));
+
+  const dup = dedupeEntries([
+    { ...mk({ key: 'a', title: 'Halo Firefight Update Trailer', url: 'https://yt/1' }), bucket: 'gameplay', has_gameplay: true, is_official_video: true, asia_edge: false, total: 80, decayed: 80, hours_ago: 5, cn_hook: '', tweet_hook: '', tweet_reply_bait: '', media_tip: '', why: '', alt_urls: [] },
+    { ...mk({ key: 'b', platform: 'bilibili', title: 'Halo Firefight Update 实机PV', url: 'https://bili/1' }), bucket: 'gameplay', has_gameplay: true, is_official_video: true, asia_edge: true, total: 70, decayed: 64, hours_ago: 9, cn_hook: '', tweet_hook: '', tweet_reply_bait: '', media_tip: '', why: '', alt_urls: [] },
+  ]);
+  ok('导出前去重，只留 1 条', dup.length === 1, String(dup.length));
+  ok('去重保留分数更高的那条', dup[0] && dup[0].total === 80);
+  ok('被合并条目的链接进 alt_urls', dup[0] && dup[0].alt_urls.some((a) => a.url === 'https://bili/1'));
+}
+
+console.log('\n[16] 推特素材：国内一手与二手回流');
+{
+  const mk = (over) => ({
+    key: over.url || 'k', platform: 'youtube', mediaType: 'video', title: '', url: 'u', image: null,
+    gallery: [], altUrls: [], publishedAt: null, author: '', plays: 0, summary: '', sourceName: '',
+    ...over,
+  });
+  ok('信号词覆盖 角色演示/战斗演示', BILI_SIGNAL.test('《异环》新角色战斗演示') && BILI_SIGNAL.test('角色实机'));
+  ok('信号词覆盖 测试招募/首测', BILI_SIGNAL.test('《无限速》首测招募开启') && BILI_SIGNAL.test('前瞻 PV'));
+  const corpus = englishCorpus(['Resident Evil Requiem - Echoes of Spencer Reveal', 'Halo Firefight Update']);
+  ok('英文语料抽到词', corpus.has('requiem') && corpus.has('spencer'));
+  const cn1 = { ...mk({ key: 'w:1', platform: 'web', title: '《生化危机》新作首曝' }), domestic: true, gameName: 'Resident Evil Requiem' };
+  ok('国内媒体欧美新闻 → 二手回流', isSecondHand(cn1, corpus) === true);
+  const cn2 = { ...mk({ key: 'w:2', platform: 'web', title: '《异环》新角色实机' }), domestic: true, gameName: 'Neverness to Everness' };
+  ok('国产新游 → 不算二手', isSecondHand(cn2, corpus) === false);
+  ok('B 站纯中文标题 → 国内一手', cnExclusiveGuess(mk({ key: 'b:1', platform: 'bilibili', title: '国产新游首曝实机' }), corpus) === true);
+  ok('B 站标题含已被英文覆盖的词 → 不是一手', cnExclusiveGuess(mk({ key: 'b:2', platform: 'bilibili', title: 'Halo Firefight 实机' }), corpus) === false);
+  ok('YouTube 不算国内一手', cnExclusiveGuess(mk({ key: 'y:1', platform: 'youtube', title: 'Whatever trailer' }), corpus) === false);
+  ok('无 gameName 的国内媒体不误杀', isSecondHand({ ...mk({ key: 'w:3', platform: 'web', title: 'x' }), domestic: true }, corpus) === false);
 }
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail

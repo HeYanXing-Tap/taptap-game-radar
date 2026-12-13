@@ -184,6 +184,7 @@ function signedQuery(params: Record<string, string | number>, mixin: string): st
 
 interface RawItem {
   play?: unknown;
+  pic?: unknown;
   title?: unknown;
   bvid?: unknown;
   author?: unknown;
@@ -215,6 +216,14 @@ async function searchRaw(
   const result = obj(j.data)?.result;
   const list = Array.isArray(result) ? (result as RawItem[]) : [];
   return { code, list };
+}
+
+/** 站内封面 URL 归一：补协议、去掉 B 站 CDN 的 @ 尺寸后缀（保留原图）。 */
+function normalizePic(raw: string): string {
+  const u = raw.trim();
+  if (!u) return '';
+  const withProto = u.startsWith('//') ? `https:${u}` : u.replace(/^http:\/\//, 'https://');
+  return withProto.split('@')[0];
 }
 
 const ENTITIES: Record<string, string> = {
@@ -452,6 +461,8 @@ export interface BiliVideo {
   description: string;
   publishedAt: string | null;
   durationSec: number;
+  /** 封面图（站内搜索结果与热门都带 pic）。B 站给的是 //i0.hdslb.com/...，统一补成 https。 */
+  pic?: string;
 }
 
 /** 游戏分区名（tname）。B 站的 tid 4 下面按「手机游戏/单机游戏/网络游戏/电子竞技/桌游棋牌/音游/GMV」细分。 */
@@ -476,6 +487,7 @@ function toVideo(v: Record<string, unknown>): BiliVideo | null {
     description: cleanText(str(v.desc)).slice(0, 300),
     publishedAt: pub > 0 ? new Date(pub * 1000).toISOString() : null,
     durationSec: dur,
+    pic: normalizePic(str(v.pic)),
   };
 }
 
@@ -606,10 +618,74 @@ export async function searchHot(
         description: cleanText(str(it.description)).slice(0, 300),
         publishedAt: pub > 0 ? new Date(pub * 1000).toISOString() : null,
         durationSec: dur,
+        pic: normalizePic(str(it.pic)),
       });
     }
 
     out.sort((a, b) => b.plays - a.plays);
+    return out.slice(0, limit);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 某个 UP 主（mid）最近发布的视频。
+ *
+ * 为什么单独开一路：新游的官宣/实机经常由官方号先发，媒体的稿子要晚半天；
+ * 运营要的是「官方原片」本身，所以按 UID 白名单直接捞最新投稿。
+ * vlist 的字段和站内搜索不同（created/play/length），这里单独解析，不套 toVideo。
+ * 任何失败返回 null，不抛异常。
+ */
+export async function spaceVideos(mid: string, opts: { limit?: number } = {}): Promise<BiliVideo[] | null> {
+  const m = String(mid ?? '').trim();
+  if (!/^\d+$/.test(m)) return null;
+  const limit = Math.min(Math.max(Math.trunc(opts?.limit ?? 20) || 20, 1), 50);
+  try {
+    const cookie = await getCookie();
+    if (!cookie) return null;
+    let mixin = await getMixin(cookie);
+    if (!mixin) return null;
+
+    const params: Record<string, string | number> = {
+      mid: m,
+      ps: Math.min(50, limit),
+      pn: 1,
+      order: 'pubdate',
+      platform: 'web',
+      web_location: 1550101,
+      wts: Math.floor(Date.now() / 1000),
+    };
+    const url = `https://api.bilibili.com/x/space/wbi/arc/search?${signedQuery(params, mixin)}`;
+    let j = await api(url, cookie);
+    if (j && (j.code === -352 || j.code === -403)) {
+      mixin = (await getMixin(cookie, true)) ?? mixin;
+      const retry = `https://api.bilibili.com/x/space/wbi/arc/search?${signedQuery(params, mixin)}`;
+      j = await api(retry, cookie);
+    }
+    if (!j || j.code !== 0) return null;
+    const vlist = obj(obj(obj(j.data)?.list)?.vlist);
+    const rows = Array.isArray(vlist) ? (vlist as Record<string, unknown>[]) : [];
+    const out: BiliVideo[] = [];
+    for (const v of rows) {
+      const bvid = str(v.bvid).trim();
+      if (!bvid) continue;
+      const created = toNum(v.created);
+      out.push({
+        bvid,
+        title: cleanText(str(v.title)),
+        url: `https://www.bilibili.com/video/${bvid}`,
+        author: cleanText(str(v.author)),
+        plays: toNum(v.play),
+        comments: toNum(v.comment),
+        tag: '',
+        description: cleanText(str(v.description)).slice(0, 300),
+        publishedAt: created > 0 ? new Date(created * 1000).toISOString() : null,
+        durationSec: durationSec(v.length),
+        pic: normalizePic(str(v.pic)),
+      });
+    }
+    out.sort((a, b) => Date.parse(b.publishedAt ?? '') - Date.parse(a.publishedAt ?? ''));
     return out.slice(0, limit);
   } catch {
     return null;

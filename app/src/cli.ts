@@ -14,6 +14,7 @@ import { activeTrackAppids, recordTodayFromCache, refreshReviews, rising } from 
 import { calibrate, formatCalibration, loadLabels } from './calibrate.ts';
 import { prescreenQueue } from './prescreen.ts';
 import { buildDigest, replayDigests } from './digest.ts';
+import { runSocial } from './social.ts';
 import { currentPoolAppids, exportStatic, prune } from './export.ts';
 import { serve } from './server.ts';
 import { closeDb, exec, log, nowIso, q } from './db.ts';
@@ -375,6 +376,15 @@ async function main(): Promise<void> {
       }
       for (const r of rows) {
         log(`${(r.ratio * 100).toFixed(0).padStart(5)}%  ${r.name.slice(0, 24)}  评价 ${r.reviewsFrom} → ${r.reviewsTo}`);
+      }
+      return;
+    }
+
+    case 'social': {
+      const r = await runSocial({ limit: Number(flag('limit') ?? 50), dry: has('dry'), rescore: has('rescore') });
+      log(`social: 候选 ${r.candidates} 条，本轮打分 ${r.scored}${r.failed ? `（失败 ${r.failed}）` : ''}，导出 ${JSON.stringify(r.counts)}`);
+      for (const e of r.top.slice(0, 10)) {
+        log(`  ${e.decayed.toFixed(1)}  ${e.platform.padEnd(9)} ${e.bucket.padEnd(9)} ${e.has_gameplay ? '实机' : '预告'}  ${e.cn_hook || e.title}`);
       }
       return;
     }
