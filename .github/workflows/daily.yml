@@ -22,6 +22,10 @@ on:
         type: choice
         options: [full, light, social]
         default: full
+      rescore:
+        description: '推特素材强制重打分（会重跑已缓存的条目，用于口径/提示词变更后统一口径）'
+        type: boolean
+        default: false
       ids:
         description: '定向重打：填条目 id（逗号分隔），只重打这几条、跳过整轮流程'
         required: false
@@ -176,7 +180,7 @@ jobs:
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MAX_CALLS_PER_RUN: '160'
-        run: node --disable-warning=ExperimentalWarning src/cli.ts social --limit=48
+        run: node --disable-warning=ExperimentalWarning src/cli.ts social --limit=48 ${{ github.event.inputs.rescore == 'true' && '--rescore' || '' }}
 
       - name: 导出静态数据
         if: env.SOCIAL_ONLY != 'true'
