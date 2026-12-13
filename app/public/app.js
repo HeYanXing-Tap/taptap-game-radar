@@ -1271,7 +1271,7 @@ async function loadSocial() {
   const hit = state.cache.get(key);
   if (hit) { state.socData = { win: state.socWin, entries: hit.entries || [] }; return state.socData; }
   try {
-    const r = await fetch(`/data/social-${state.socWin}.json`, { cache: 'no-store' });
+    const r = await fetch(`data/social-${state.socWin}.json`, { cache: 'no-store' });
     const j = r.ok ? await r.json() : { entries: [] };
     state.cache.set(key, j);
     state.socData = { win: state.socWin, entries: j.entries || [] };
