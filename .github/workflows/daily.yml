@@ -180,7 +180,7 @@ jobs:
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MAX_CALLS_PER_RUN: '160'
-        run: node --disable-warning=ExperimentalWarning src/cli.ts social --limit=48 ${{ github.event.inputs.rescore == 'true' && '--rescore' || '' }}
+        run: node --disable-warning=ExperimentalWarning src/cli.ts social --limit=${{ github.event.inputs.rescore == 'true' && '120' || '48' }} ${{ github.event.inputs.rescore == 'true' && '--rescore' || '' }}
 
       - name: 导出静态数据
         if: env.SOCIAL_ONLY != 'true'
