@@ -1252,74 +1252,96 @@ a.gm-row { text-decoration: none; }
 a.gm-row[hidden] { display: none !important; }
 
 /* ---------- 推特素材（social） ---------- */
-.soc-bar { margin: 4px 0 16px; }
-.soc-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
-.soc-bar .q { flex: 1 1 280px; min-width: 200px; }
+.soc-bar { margin: 4px 0 14px; display: flex; flex-direction: column; gap: 10px; }
+.soc-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.soc-bar .q { flex: 1 1 240px; min-width: 180px; }
 .soc-wins { margin-left: auto; }
-.soc-toggles { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
-.soc-toggles .chk { font-size: 13px; }
-.soc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
-.soc-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; box-shadow: var(--shadow); }
-.soc-card.done { opacity: .5; }
-.soc-cover { position: relative; aspect-ratio: 16 / 9; background: #0f172a; }
+.soc-toggles { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.soc-toggles .chk { font-size: 12.5px; }
+.soc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(276px, 1fr)); gap: 14px; }
+.soc-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; box-shadow: var(--shadow); cursor: pointer; transition: border-color .15s; }
+.soc-card:hover { border-color: #cbd5e1; }
+.soc-card.done { opacity: .55; }
+.soc-cover { position: relative; aspect-ratio: 16 / 9; background: linear-gradient(135deg, #0f172a, #1f2a3a); }
+.soc-cover.noimg::after { content: '▶'; position: absolute; inset: 0; display: grid; place-items: center; font-size: 26px; color: rgba(255,255,255,.45); }
 .soc-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .soc-cover img.broken { opacity: 0; }
 .soc-noimg { position: absolute; inset: 0; display: grid; place-items: center; color: #64748b; font-size: 12px; }
-.soc-points { position: absolute; left: 8px; top: 8px; background: rgba(17, 24, 39, .84); color: #fff; border-radius: 8px; padding: 3px 8px; font-weight: 800; font-size: 15px; display: flex; align-items: baseline; gap: 5px; }
+.soc-points { position: absolute; left: 8px; top: 8px; background: rgba(17, 24, 39, .84); color: #fff; border-radius: 8px; padding: 2px 8px; font-weight: 800; font-size: 14px; display: flex; align-items: baseline; gap: 5px; }
 .soc-points i { font-style: normal; font-weight: 500; font-size: 11px; opacity: .85; }
-.soc-kind { position: absolute; right: 8px; top: 8px; color: #fff; border-radius: 7px; padding: 3px 8px; font-size: 12px; font-weight: 700; letter-spacing: .3px; }
+.soc-kind { position: absolute; right: 8px; top: 8px; color: #fff; border-radius: 7px; padding: 2px 8px; font-size: 12px; font-weight: 700; letter-spacing: .3px; }
 .soc-kind.gp { background: #ea580c; }
-.soc-kind.tr { background: rgba(107, 114, 128, .92); }
-.soc-plat { position: absolute; left: 8px; bottom: 8px; background: rgba(17, 24, 39, .72); color: #e5e7eb; border-radius: 6px; padding: 2px 7px; font-size: 11px; }
+.soc-kind.tr { background: rgba(100, 116, 139, .94); }
+.soc-count { position: absolute; right: 8px; bottom: 8px; background: rgba(17, 24, 39, .74); color: #e5e7eb; border-radius: 6px; padding: 2px 7px; font-size: 11px; }
 .soc-open { position: absolute; inset: 0; }
-.soc-alts { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 6px; }
-.soc-alt { background: rgba(255, 255, 255, .92); color: var(--ink); border-radius: 6px; padding: 2px 7px; font-size: 11px; text-decoration: none; }
 .soc-thumbs { display: flex; gap: 6px; padding: 8px 12px 0; }
-.soc-thumbs img { width: 68px; height: 42px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
-.soc-body { padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.soc-thumbs img { width: 62px; height: 38px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+.soc-body { padding: 10px 12px 6px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
 .soc-meta { display: flex; gap: 6px; align-items: center; font-size: 11px; }
 .soc-bk { background: var(--bg); color: var(--text); border-radius: 999px; padding: 2px 8px; }
-.soc-asia { background: #fff7ed; color: #c2410c; border: 1px solid #fdba74; border-radius: 999px; padding: 1px 8px; font-weight: 600; }
-.soc-off { color: var(--mute); }
-.soc-hook { font-size: 15px; font-weight: 700; color: var(--ink); line-height: 1.45; margin: 0; }
-.soc-title { font-size: 12px; color: var(--mute); margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.soc-draftbox { margin-top: 8px; background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px 8px; }
-.soc-dhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
-.soc-dlabel { font-size: 11px; color: var(--mute); letter-spacing: .02em; }
-.soc-switch { flex: 0 0 auto; border: 1px solid var(--line); background: #fff; color: var(--text-2); border-radius: 6px; font-size: 11px; padding: 2px 7px; cursor: pointer; }
-.soc-switch:hover { border-color: var(--accent); color: var(--accent); }
-.soc-draft { font-size: 13px; color: #334155; line-height: 1.55; margin: 0; min-height: 58px;
-  display: block; white-space: pre-line; overflow: hidden; }
-.soc-tip { font-size: 11px; color: var(--mute); margin: 7px 0 0; padding-top: 6px; border-top: 1px dashed var(--line); }
-.soc-tip b { color: var(--text-2); font-weight: 600; margin-right: 4px; }
-.soc-acts { display: flex; gap: 6px; padding: 8px 12px 12px; flex-wrap: wrap; }
+.soc-hook { font-size: 14.5px; font-weight: 700; color: var(--ink); line-height: 1.5; margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.soc-sub { font-size: 12px; color: var(--mute); line-height: 1.55; margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.soc-foot { display: flex; align-items: center; gap: 8px; padding: 8px 12px 10px; border-top: 1px solid var(--line); margin-top: auto; }
+.soc-src { flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.soc-foot .sbtn { padding: 4px 9px; font-size: 11.5px; }
 .sbtn { border: 1px solid var(--line); background: #fff; color: var(--text); border-radius: 8px; font-size: 12px; padding: 6px 10px; cursor: pointer; }
 .sbtn:hover { border-color: var(--accent); color: var(--accent); }
 .sbtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .sbtn.primary:hover { filter: brightness(.95); color: #fff; }
+.sbtn.round { width: 26px; height: 26px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; display: grid; place-items: center; }
+.sbtn.round.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 @media (max-width: 640px) {
-  .soc-grid { grid-template-columns: 1fr; }
+  .soc-grid { grid-template-columns: 1fr; gap: 12px; }
   .soc-wins { margin-left: 0; }
   .soc-bar .q { flex: 1 1 100%; }
 }
 
 /* 五个 Tab 在手机上放不下：整条横向滚动，别让单字换行 */
 @media (max-width: 640px) {
+  /* 手机上让出品牌位给 Tab，五个板块一屏放得下 */
+  .brand { display: none; }
   .hdr-l { gap: 16px; flex: 1 1 auto; min-width: 0; }
   .hdr .tabs {
     flex: 1 1 auto;
     min-width: 0;
-    gap: 14px;
+    gap: 12px;
+    padding-bottom: 2px;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
   .hdr .tabs::-webkit-scrollbar { display: none; }
-  .tabs button { white-space: nowrap; flex: 0 0 auto; font-size: 13.5px; }
+  .tabs button { white-space: nowrap; flex: 0 0 auto; font-size: 13px; letter-spacing: 0; padding: 8px 0; }
 }
 
 
-/* 推特素材：国内一手徽标 + 多行草稿 + 评论区提示 */
-.soc-cn { background: #1d4ed8; color: #fff; border-radius: 6px; padding: 2px 7px; font-size: 11.5px; font-weight: 600; letter-spacing: .3px; }
-.soc-reply { margin: 6px 0 0; font-size: 12px; color: #64748b; line-height: 1.5; }
-.soc-reply b { color: #475569; font-weight: 600; margin-right: 4px; }
+/* 推特素材：国内一手徽标 + 详情抽屉 */
+.soc-cn { background: #1d4ed8; color: #fff; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 600; letter-spacing: .3px; }
+.soc-dw { display: flex; flex-direction: column; gap: 14px; }
+.soc-dw-hero { position: relative; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; background: #0f172a; }
+.soc-dw-hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.soc-dw-gallery { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.soc-dw-gallery a { display: block; }
+.soc-dw-gallery img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; }
+.soc-dw-h { display: flex; flex-direction: column; gap: 8px; }
+.soc-dw-title { margin: 0; font-size: 19px; font-weight: 800; line-height: 1.45; }
+.soc-dw-sub { margin: 0; font-size: 13px; color: var(--mute); line-height: 1.6; }
+.soc-dw-block { background: #f8fafc; border: 1px solid var(--line); border-radius: 12px; padding: 12px 13px; }
+.soc-dw-block h4 { margin: 0 0 8px; font-size: 12px; color: var(--mute); font-weight: 600; letter-spacing: .04em; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.soc-dw-draft { margin: 0; font-size: 13.5px; line-height: 1.7; color: #334155; white-space: pre-line; }
+.soc-dw-tip { margin: 0; font-size: 12.5px; color: #64748b; line-height: 1.6; }
+.soc-dw-links { display: flex; gap: 8px; flex-wrap: wrap; }
+.soc-dw-links a { font-size: 12.5px; color: var(--accent); text-decoration: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; background: #fff; }
+.soc-dw-links a:hover { border-color: var(--accent); }
+.soc-dw-foot { display: flex; gap: 8px; flex-wrap: wrap; padding-bottom: 4px; }
+@media (max-width: 640px) {
+  .soc-dw-gallery { grid-template-columns: repeat(3, 1fr); }
+}
+
+/* 推特素材：轻卡片底栏与抽屉补充 */
+.soc-fbtns { display: flex; gap: 6px; align-items: center; flex: 0 0 auto; }
+.soc-plain { font-size: 11.5px; color: var(--mute); }
+@media (max-width: 640px) {
+  .soc-fbtns .sbtn { padding: 4px 8px; }
+  .soc-dw-gallery { grid-template-columns: repeat(3, 1fr); }
+}

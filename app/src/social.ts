@@ -11,6 +11,8 @@ import { APP_ROOT, hasLlm, llmConfig } from './config.ts';
 import { exec, foldTrad, log, nowIso, q, similarity, urlKey } from './db.ts';
 import { parseFeed } from './parsers.ts';
 import { politeFetch } from './fetch.ts';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 import { gamePopular, searchHot, spaceVideos } from './bili.ts';
 import { chatJson } from './llm.ts';
 
@@ -47,13 +49,14 @@ function prompt(): string {
 
 /* ------------------------------------------------------------------ 常量 */
 
-export const SOCIAL_WINDOW_H = 48;
-/** 时效衰减：越新越靠前，48 小时外不导出。 */
+export const SOCIAL_WINDOW_H = 72;
+/** 时效衰减：越新越靠前，72 小时外不导出。48–72h 半衰，给 B 站官方片留出沉淀时间。 */
 export const DECAY_STEPS: Array<[number, number]> = [
   [6, 1.0],
   [18, 0.92],
   [36, 0.78],
   [48, 0.55],
+  [72, 0.45],
 ];
 
 /** YouTube 标题硬闸：这些一律不是能发推的预告/实机。 */
@@ -61,8 +64,8 @@ export const YT_BLOCK = /podcast|review|walkthrough|full stream|livestream|\bost
 /** 命中的优先放行（只影响排序与提示，不是硬闸）。 */
 export const YT_PREFER = /gameplay|trailer|reveal|demo|showcase|combat|playtest|overview|first look|实机/i;
 /** B 站标题去噪：二创/解说/盘点一律不要，官方原片才留。 */
-export const BILI_NOISE = /反应|reaction|解析|逐帧|锐评|杂谈|吐槽|盘点|搬运|剪辑|混剪|二创|MAD|直播回放|录播|实况|攻略|测评|评测|试玩体验|开箱|教程|合集|惊呆|震惊|吓死|懵|绷不住|主播看|老外看|细看|看.{0,6}(反应|惊|傻|哭)|解说|对比|配音/i;
-/** B 站「像官方预告」的信号词。 */
+export const BILI_NOISE = /反应|reaction|解析|逐帧|锐评|杂谈|吐槽|盘点|搬运|剪辑|混剪|二创|MAD|直播回放|录播|实况|攻略|测评|评测|试玩体验|开箱|教程|合集|惊呆|震惊|吓死|懵|绷不住|主播看|老外看|细看|看.{0,6}(反应|惊|傻|哭)|解说|对比|配音|看|主播|熟肉|首通|mod|替换|直播|录播|开荒|（假）|\(假\)|同人|饭制|自制/i;
+
 export const BILI_SIGNAL = /实机|首曝|PV|预告|演示|定档|测试招募|测试开启|首测|前瞻|概念片|宣传片|角色实机|角色演示|战斗演示|技能展示/i;
 /** 国内媒体：它们的欧美新闻多是二手回流。 */
 export const DOMESTIC_MEDIA = /游民|3DM|游研社|机核|游戏葡萄|触乐|篝火/i;
@@ -94,13 +97,17 @@ export interface SocialCandidate {
   gameName?: string;
   /** 国内一手：B 站/国内源且英文池没有同款 */
   cnExclusive?: boolean;
+  /** 主库预筛/细评分，用来给图文候选排优先级 */
+  priority?: number;
 }
 
 export interface SocialScore {
-  bucket: 'gameplay' | 'quirk' | 'crossover' | 'debate';
+  bucket: 'gameplay' | 'quirk' | 'geek' | 'debate';
   has_gameplay: boolean;
   is_official_video: boolean;
   asia_edge: boolean;
+  /** 海外人尽皆知的头部 3A/长青大作：导出时 ×0.75 */
+  is_mainstream_aaa?: boolean;
   /** 模型判定的国内一手信息差；缺省时用启发式 */
   cn_exclusive?: boolean | null;
   reply_note?: string;
@@ -120,6 +127,7 @@ export interface SocialEntry extends SocialCandidate {
   has_gameplay: boolean;
   is_official_video: boolean;
   asia_edge: boolean;
+  is_mainstream_aaa: boolean;
   cn_exclusive: boolean;
   reply_note: string;
   total: number;
@@ -187,7 +195,14 @@ export function socialTotal(s: Pick<SocialScore, 'visual_hook' | 'punchiness' | 
 /** 时效衰减系数。 */
 export function decayFor(hours: number): number {
   for (const [h, k] of DECAY_STEPS) if (hours <= h) return k;
-  return 0.55;
+  return 0.45;
+}
+
+/** 48–72h 的国内一手片子衰减温和一档，别让 B 站实机刚过 48h 就掉没。 */
+export function decayForEntry(hours: number, cnExclusive: boolean): number {
+  const base = decayFor(hours);
+  if (cnExclusive && hours > 48 && hours <= 72) return 0.65;
+  return base;
 }
 
 /** 伪官方：标题像实机、其实是二创解说。导出时一律拦掉。 */
@@ -356,7 +371,9 @@ async function fetchBili(): Promise<{ list: SocialCandidate[]; stat: Record<stri
     const hits = await searchHot(kw, { days: 2, limit: 12 });
     for (const v of hits ?? []) {
       if (!withinHours(v.publishedAt, SOCIAL_WINDOW_H)) continue;
-      if (BILI_NOISE.test(v.title)) continue;
+      // 极客词天然带「自制/手搓」，命中白名单时不按二创噪声处理
+      const geekWhitelisted = /手搓|自制|虚幻\s*5|独立游戏/i.test(v.title);
+      if (!geekWhitelisted && BILI_NOISE.test(v.title)) continue;
       if ((v.plays || 0) < (cfg.geekMinPlays ?? 20000)) continue;
       const c = biliToCandidate(v, `B站整活·${kw}`);
       c.hint = 'crossover';
@@ -367,13 +384,15 @@ async function fetchBili(): Promise<{ list: SocialCandidate[]; stat: Record<stri
 
   // 3) 官方 UID 白名单
   for (const u of cfg.uids ?? []) {
-    const hits = await spaceVideos(u.mid, { limit: 12 });
+    // 带 name：空间接口被 -412 限流时自动退到「按 UP 名搜索 + 按 mid 过滤」
+    const hits = await spaceVideos(u.mid, { limit: 12, name: u.name });
     for (const v of hits ?? []) {
       if (!withinHours(v.publishedAt, SOCIAL_WINDOW_H)) continue;
       if (!biliTitleGate(v.title).pass) continue;
       list.push(biliToCandidate(v, `${u.name}（官方号）`));
       stat.uid++;
     }
+    await sleep(400);
   }
   return { list, stat };
 }
@@ -413,6 +432,8 @@ async function fetchGeek(): Promise<{ list: SocialCandidate[]; ok: string[]; fai
 
 /** 复用现有媒体库：近 48 小时、带图、非 B 站来源的条目直接进候选。 */
 function fetchExistingMedia(): SocialCandidate[] {
+  // 主库互通桥：不盲捞原文，优先拿主线已经筛过的高分图文（topic 细评 ≥65 或预筛 ≥70），
+  // 荒诞/乐子/神人操作这类正是「图文趣闻」的主力供给。
   const rows = q<{
     url: string;
     title: string;
@@ -421,15 +442,21 @@ function fetchExistingMedia(): SocialCandidate[] {
     published_at: string | null;
     name: string;
     game_name: string | null;
+    topic_score: number | null;
+    pre_total: number | null;
   }>(
     `SELECT i.url, i.title, i.image, i.summary, i.published_at, s.name,
+            sc.total AS topic_score, ps.total AS pre_total,
             (SELECT p.game_name FROM prescreen p WHERE p.item_id = i.id AND p.game_name IS NOT NULL AND p.game_name != '' LIMIT 1) AS game_name
        FROM items i JOIN sources s ON s.id = i.source_id
+       LEFT JOIN scores sc ON sc.item_id = i.id AND sc.radar = 'topic'
+       LEFT JOIN prescreen ps ON ps.item_id = i.id AND ps.radar = 'topic'
       WHERE s.type != 'bili'
         AND i.image IS NOT NULL AND i.image != ''
         AND substr(COALESCE(i.published_at, i.fetched_at), 1, 10) >= date('now', '-3 days')
-      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC
-      LIMIT 120`,
+        AND (sc.total >= 65 OR ps.total >= 70)
+      ORDER BY COALESCE(sc.total, ps.total) DESC
+      LIMIT 60`,
   );
   const out: SocialCandidate[] = [];
   for (const r of rows) {
@@ -451,6 +478,7 @@ function fetchExistingMedia(): SocialCandidate[] {
       sourceName: r.name,
       domestic: DOMESTIC_MEDIA.test(r.name),
       gameName: r.game_name ?? undefined,
+      priority: Math.max(r.topic_score ?? 0, r.pre_total ?? 0),
     });
   }
   return out;
@@ -472,6 +500,32 @@ async function fillGallery(list: SocialCandidate[]): Promise<void> {
   }
 }
 
+/** 老数据里可能混着 logo/分享头图，导出时再兜一次，免得运营看到黑方块。 */
+export function cleanGallery(list: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of list) {
+    const u = String(raw ?? '').trim();
+    if (!u) continue;
+    if (/(avatar|logo|icon|sprite|emoji|badge|pixel|share_face|favicon|placeholder|spacer)/i.test(u)) continue;
+    let path = u;
+    try {
+      path = new URL(u).pathname;
+    } catch {
+      /* 保底 */
+    }
+    if (out.some((x) => {
+      try {
+        return new URL(x).pathname === path;
+      } catch {
+        return x === u;
+      }
+    })) continue;
+    out.push(u);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
 export function extractGallery(html: string, baseUrl: string, cover: string | null): string[] {
   const out: string[] = [];
   const push = (raw: string | null | undefined) => {
@@ -484,8 +538,22 @@ export function extractGallery(html: string, baseUrl: string, cover: string | nu
       return;
     }
     if (!/^https?:\/\//.test(u)) return;
-    if (/(avatar|logo|icon|sprite|emoji|badge|pixel)/i.test(u)) return;
-    if (out.includes(u)) return;
+    // 站点 logo / 分享头图 / 统计像素这类「小图」混进多图会变成黑方块，直接滤掉
+    if (/(avatar|logo|icon|sprite|emoji|badge|pixel|share_face|favicon|placeholder|spacer)/i.test(u)) return;
+    let path = u;
+    try {
+      path = new URL(u).pathname;
+    } catch {
+      /* 保底用原串 */
+    }
+    // 同一张图的 ?w=800 缩略版不算第二张
+    if (out.some((x) => {
+      try {
+        return new URL(x).pathname === path;
+      } catch {
+        return x === u;
+      }
+    })) return;
     out.push(u);
   };
   const og = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i.exec(html);
@@ -518,12 +586,37 @@ export function isSecondHand(c: SocialCandidate, corpus: Set<string>): boolean {
   return words.length > 0 && words.every((w) => corpus.has(w));
 }
 
+/** 旧数据里的 crossover 统一归到 geek；未知值兜底 quirk。 */
+export function normalizeBucket(v: unknown): SocialScore['bucket'] {
+  const b = String(v ?? '').trim();
+  if (b === 'gameplay' || b === 'quirk' || b === 'geek' || b === 'debate') return b;
+  if (b === 'crossover') return 'geek';
+  return 'quirk';
+}
+
 /** 国内一手启发式：B 站/国内源，且英文池里找不到同款英文词（纯中文标题默认算一手）。 */
 export function cnExclusiveGuess(c: SocialCandidate, corpus: Set<string>): boolean {
   if (c.platform !== 'bilibili' && !c.domestic) return false;
   const words = latinWords(c.title);
   if (!words.length) return true;
   return !words.some((w) => corpus.has(w));
+}
+
+/** 海外英文频道：YouTube 且频道名不含中文，或 web 且非国内媒体。这一类永远不可能是「国内一手」。 */
+export function isOverseasEnglish(c: Pick<SocialCandidate, 'platform' | 'author' | 'domestic'>): boolean {
+  if (c.platform === 'youtube') return !/[\u4e00-\u9fa5]/.test(c.author || '');
+  if (c.platform === 'web') return !c.domestic;
+  return false;
+}
+
+const MAINSTREAM_CHANNEL = /playstation|xbox|nintendo|\bign\b|gamespot|pc gamer/i;
+
+/** 海外主流频道 + 全球人尽皆知的头部 3A/长青 IP：导出时降权。 */
+export const MAINSTREAM_IP =
+  /生化危机|resident evil|光环|\bhalo\b|堡垒之夜|fortnite|生化奇兵|bioshock|丝之歌|silksong|漫威争锋|marvel rivals|装甲核心|armored core|王国之心|kingdom hearts|微软模拟飞行|flight simulator|使命召唤|call of duty|战地|battlefield|侠盗猎车|grand theft auto|\bgta\b|刺客信条|assassin'?s creed|塞尔达|zelda|最终幻想|final fantasy|怪物猎人|monster hunter|艾尔登法环|elden ring/i;
+
+export function isMainstreamAaa(c: Pick<SocialCandidate, 'title' | 'sourceName'>): boolean {
+  return MAINSTREAM_CHANNEL.test(c.sourceName) && MAINSTREAM_IP.test(c.title);
 }
 
 /* ------------------------------------------------------------------ 预筛 */
@@ -570,7 +663,8 @@ export async function fetchAll(): Promise<SocialPrescreen> {
       drop('国内二手回流');
       continue;
     }
-    c.cnExclusive = cnExclusiveGuess(c, corpus);
+    // 海外英文源一律不是国内一手：杜绝 PlayStation 频道《漫威争锋》亮一手标
+    c.cnExclusive = isOverseasEnglish(c) ? false : cnExclusiveGuess(c, corpus);
     kept.push(c);
   }
 
@@ -683,13 +777,16 @@ async function scoreOne(c: SocialCandidate): Promise<number | null> {
   let raw = await chatJson<SocialScore>(promptFor(c), opts(1200, 0.4));
   if (!raw) raw = await chatJson<SocialScore>(promptFor(c), opts(3000, 0.3));
   if (!raw) return null;
-  const bucket = ['gameplay', 'quirk', 'crossover', 'debate'].includes(String(raw.bucket)) ? raw.bucket : 'quirk';
+  const bucket = normalizeBucket(raw.bucket);
+  const overseas = isOverseasEnglish(c);
   const s: SocialScore = {
     bucket,
     has_gameplay: Boolean(raw.has_gameplay),
     is_official_video: Boolean(raw.is_official_video),
     asia_edge: Boolean(raw.asia_edge),
-    cn_exclusive: typeof raw.cn_exclusive === 'boolean' ? raw.cn_exclusive : c.cnExclusive ?? false,
+    // 海外英文源强制 false；其余以模型判定为主，缺省时用启发式
+    cn_exclusive: overseas ? false : typeof raw.cn_exclusive === 'boolean' ? raw.cn_exclusive : c.cnExclusive ?? false,
+    is_mainstream_aaa: Boolean(raw.is_mainstream_aaa) || isMainstreamAaa(c),
     reply_note: String(raw.reply_note ?? '').slice(0, 80),
     visual_hook: Number(raw.visual_hook) || 0,
     punchiness: Number(raw.punchiness) || 0,
@@ -701,23 +798,56 @@ async function scoreOne(c: SocialCandidate): Promise<number | null> {
     tweet_reply_bait: String(raw.tweet_reply_bait ?? '').slice(0, 240),
     media_tip: String(raw.media_tip ?? '').slice(0, 40),
   };
-  const total = socialTotal(s);
+  // 纯 CG / 复刻合集 / 常规更新：视觉上限 2 分、总分封 60，避免霸屏
+  const cgish = !s.has_gameplay && (s.bucket === 'debate' || /collection|remaster|合集|复刻/i.test(c.title));
+  if (cgish) {
+    s.visual_hook = Math.min(s.visual_hook, 2);
+    s.is_mainstream_aaa = s.is_mainstream_aaa || isMainstreamAaa(c);
+  }
+  const total = cgish ? Math.min(socialTotal(s), 60) : socialTotal(s);
   saveScore(c, s, total);
   return total;
 }
 
-/** 送 LLM 的顺序：视频优先、有播放量优先、越新越前。 */
+/**
+ * 送 LLM 的配额：分渠道保底，避免图文永远排在视频后面、每轮都赶不上导出。
+ * B 站 18 / 图文与主库互通 18 / YouTube 14（独游与亚洲频道优先）；某路不足时名额顺延。
+ */
+export const SCORE_QUOTA = { bili: 18, image: 18, youtube: 14 } as const;
+
 export function pickForScoring(list: SocialCandidate[], scored: Set<string>, limit: number): SocialCandidate[] {
-  return list
-    .filter((c) => !scored.has(c.key))
+  const fresh = list.filter((c) => !scored.has(c.key));
+  const byPlay = (a: SocialCandidate, b: SocialCandidate) =>
+    b.plays - a.plays || ageHours(a.publishedAt) - ageHours(b.publishedAt);
+
+  const bili = fresh.filter((c) => c.platform === 'bilibili').sort(byPlay);
+  const image = fresh.filter((c) => c.mediaType === 'image' || c.platform === 'web')
+    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || ageHours(a.publishedAt) - ageHours(b.publishedAt));
+  const ytPriority = /wholesome|devolver|gematsu/i;
+  const yt = fresh.filter((c) => c.platform === 'youtube')
     .sort((a, b) => {
-      const va = a.mediaType === 'video' ? 1 : 0;
-      const vb = b.mediaType === 'video' ? 1 : 0;
-      if (va !== vb) return vb - va;
-      if (a.plays !== b.plays) return b.plays - a.plays;
-      return ageHours(a.publishedAt) - ageHours(b.publishedAt);
-    })
-    .slice(0, limit);
+      const pa = ytPriority.test(a.sourceName) ? 1 : 0;
+      const pb = ytPriority.test(b.sourceName) ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      return byPlay(a, b);
+    });
+
+  const picked: SocialCandidate[] = [];
+  const take = (src: SocialCandidate[], quota: number) => {
+    const room = Math.max(0, limit - picked.length);
+    picked.push(...src.slice(0, Math.min(quota, room)));
+  };
+  take(bili, SCORE_QUOTA.bili);
+  take(image, SCORE_QUOTA.image);
+  take(yt, SCORE_QUOTA.youtube);
+
+  // 还有余量：按总量从大到小顺延
+  if (picked.length < limit) {
+    const rest = [...bili.slice(SCORE_QUOTA.bili), ...image.slice(SCORE_QUOTA.image), ...yt.slice(SCORE_QUOTA.youtube)]
+      .sort(byPlay);
+    picked.push(...rest.slice(0, limit - picked.length));
+  }
+  return picked.slice(0, limit);
 }
 
 /* ------------------------------------------------------------------ 导出 */
@@ -756,7 +886,7 @@ function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.now()): S
     if (isFakeOfficial(s)) continue;
     const payload = JSON.parse(r.payload_json) as SocialCandidate;
     const altUrls = JSON.parse(r.alt_json || '[]') as Array<{ platform: string; url: string }>;
-    const gallery = JSON.parse(r.gallery_json || '[]') as string[];
+    const gallery = cleanGallery(JSON.parse(r.gallery_json || '[]') as string[]);
     out.push({
       ...payload,
       platform: r.platform as SocialCandidate['platform'],
@@ -769,10 +899,11 @@ function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.now()): S
       has_gameplay: s.has_gameplay,
       is_official_video: s.is_official_video,
       asia_edge: s.asia_edge,
-      cn_exclusive: Boolean(s.cn_exclusive),
+      cn_exclusive: Boolean(s.cn_exclusive) && (r.platform === 'bilibili' || Boolean(payload.domestic)),
+      is_mainstream_aaa: Boolean(s.is_mainstream_aaa),
       reply_note: s.reply_note ?? '',
       total: r.total,
-      decayed: Math.round(r.total * decayFor(hrs) * (s.cn_exclusive ? 1.1 : 1) * 10) / 10,
+      decayed: Math.round(r.total * decayForEntry(hrs, Boolean(s.cn_exclusive)) * (s.cn_exclusive ? 1.1 : 1) * (s.is_mainstream_aaa ? 0.75 : 1) * 10) / 10,
       hours_ago: Math.round(hrs),
       cn_hook: s.cn_hook,
       tweet_hook: s.tweet_hook,
@@ -813,6 +944,24 @@ export function dedupeEntries(entries: SocialEntry[]): SocialEntry[] {
   return out;
 }
 
+/** 泛极客外部源（Hackaday 这类）单源最多 2 条，让版面主体仍是游戏。 */
+export function capGeekSources(entries: SocialEntry[], perSource = 2): SocialEntry[] {
+  const used = new Map<string, number>();
+  const out: SocialEntry[] = [];
+  for (const e of entries) {
+    if (e.platform !== 'web') {
+      out.push(e);
+      continue;
+    }
+    const src = (e.source || e.author || '').trim().toLowerCase() || 'web';
+    const n = used.get(src) ?? 0;
+    if (n >= perSource) continue;
+    used.set(src, n + 1);
+    out.push(e);
+  }
+  return out;
+}
+
 export function exportSocial(maxHours = 48): { counts: Record<string, number>; top: SocialEntry[] } {
   ensureTable();
   const since = new Date(Date.now() - SOCIAL_WINDOW_H * 3600 * 1000).toISOString();
@@ -823,11 +972,11 @@ export function exportSocial(maxHours = 48): { counts: Record<string, number>; t
   );
   const counts: Record<string, number> = {};
   let top: SocialEntry[] = [];
-  for (const h of [12, 24, 48]) {
-    const entries = dedupeEntries(rowsToEntries(rows, h));
+  for (const h of [24, 48, 72]) {
+    const entries = capGeekSources(dedupeEntries(rowsToEntries(rows, h)));
     writeJson(`social-${h}.json`, { generated_at: nowIso(), window_hours: h, entries });
     counts[`social-${h}`] = entries.length;
-    if (h === 48) top = entries;
+    if (h === 72) top = entries;
   }
   return { counts, top };
 }

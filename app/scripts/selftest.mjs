@@ -13,7 +13,8 @@ import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
 import { computeNewFlags, growthFromRising, isNewWithin, rankRising } from '../src/export.ts';
-import { BILI_SIGNAL, biliTitleGate, cnExclusiveGuess, decayFor, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isSecondHand, mergeCandidates, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
+import { BILI_SIGNAL, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isMainstreamAaa, isOverseasEnglish, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
+import { readFileSync } from 'node:fs';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
@@ -480,6 +481,12 @@ console.log('\n[15] 推特素材：时效/标题闸/合并/衰减');
   ok('12 小时衰减 0.92', decayFor(12) === 0.92);
   ok('30 小时衰减 0.78', decayFor(30) === 0.78);
   ok('47 小时衰减 0.55', decayFor(47) === 0.55);
+  ok('60 小时衰减 0.45', decayFor(60) === 0.45);
+  ok('72 小时衰减 0.45', decayFor(72) === 0.45);
+  ok('60 小时国内一手衰减温和到 0.65', decayForEntry(60, true) === 0.65);
+  ok('60 小时非国内一手仍 0.45', decayForEntry(60, false) === 0.45);
+  ok('48 小时内国内一手不额外加码', decayForEntry(30, true) === 0.78);
+  ok('最宽窗口已放宽到 72 小时', SOCIAL_WINDOW_H === 72, String(SOCIAL_WINDOW_H));
 
   ok('标题像实机、却是非官方视频 → 判伪官方',
     isFakeOfficial({ is_official_video: false, has_gameplay: true, bucket: 'gameplay' }) === true);
@@ -531,6 +538,52 @@ console.log('\n[16] 推特素材：国内一手与二手回流');
   ok('B 站标题含已被英文覆盖的词 → 不是一手', cnExclusiveGuess(mk({ key: 'b:2', platform: 'bilibili', title: 'Halo Firefight 实机' }), corpus) === false);
   ok('YouTube 不算国内一手', cnExclusiveGuess(mk({ key: 'y:1', platform: 'youtube', title: 'Whatever trailer' }), corpus) === false);
   ok('无 gameName 的国内媒体不误杀', isSecondHand({ ...mk({ key: 'w:3', platform: 'web', title: 'x' }), domestic: true }, corpus) === false);
+}
+
+console.log('\n[17] 推特素材：四桶归一 / 国内一手硬规则 / 大作降权 / 送审配额');
+{
+  ok('crossover 归一为 geek', normalizeBucket('crossover') === 'geek');
+  ok('未知桶兜底 quirk', normalizeBucket('whatever') === 'quirk');
+  ok('YouTube 英文频道永远不是国内一手', isOverseasEnglish({ platform: 'youtube', author: 'PlayStation', domestic: false }) === true);
+  ok('YouTube 中文官号不算海外英文源', isOverseasEnglish({ platform: 'youtube', author: '米哈游', domestic: false }) === false);
+  ok('PlayStation 频道的生化危机 → 已知大作', isMainstreamAaa({ title: 'Resident Evil Requiem Trailer', sourceName: 'PlayStation' }) === true);
+  ok('普通频道的同款标题不误标', isMainstreamAaa({ title: 'Resident Evil Requiem', sourceName: 'Tiny Indie Channel' }) === false);
+
+  const mk = (over) => ({
+    key: over.key || 'k', platform: 'youtube', mediaType: 'video', title: '', url: 'u', image: null,
+    gallery: [], altUrls: [], publishedAt: null, author: '', plays: 0, summary: '', sourceName: 'IGN', ...over,
+  });
+  const many = [
+    ...Array.from({ length: 30 }, (_, i) => mk({ key: `b${i}`, platform: 'bilibili', mediaType: 'video', plays: 50000 - i, author: '官方', sourceName: 'B站' })),
+    ...Array.from({ length: 30 }, (_, i) => mk({ key: `i${i}`, platform: 'web', mediaType: 'image', priority: 90 - i, sourceName: '机核' })),
+    ...Array.from({ length: 30 }, (_, i) => mk({ key: `y${i}`, sourceName: i === 0 ? 'Wholesome Games' : 'IGN', plays: 90000 - i })),
+  ];
+  const picked = pickForScoring(many, new Set(), 50);
+  ok('配额：B站保底 18 条', picked.filter((c) => c.platform === 'bilibili').length === 18, String(picked.filter((c) => c.platform === 'bilibili').length));
+  ok('配额：图文保底 18 条', picked.filter((c) => c.mediaType === 'image').length === 18, String(picked.filter((c) => c.mediaType === 'image').length));
+  ok('配额：YouTube 最多 14 条', picked.filter((c) => c.platform === 'youtube').length === 14, String(picked.filter((c) => c.platform === 'youtube').length));
+  ok('配额：总数正好 50', picked.length === 50, String(picked.length));
+  ok('YouTube 里独游/亚洲频道排在最前', picked.find((c) => c.platform === 'youtube').sourceName === 'Wholesome Games');
+  ok('已打分的不会重复送审', pickForScoring(many, new Set(many.map((c) => c.key)), 50).length === 0);
+
+  const cfg = JSON.parse(readFileSync(new URL('../config/social-sources.json', import.meta.url), 'utf8'));
+  ok('泛极客源已移除 SoraNews24', !(cfg.geek || []).some((g) => g.id === 'soranews24'));
+  ok('B站官方 UID 白名单已扩到 ≥8', (cfg.bili.uids || []).length >= 8, String((cfg.bili.uids || []).length));
+  ok('整活关键词改成自然高频词', (cfg.bili.geekKeywords || []).includes('手搓掌机'));
+
+  const geekRows = [
+    { platform: 'web', source: 'Hackaday', key: 'a' },
+    { platform: 'web', source: 'Hackaday', key: 'b' },
+    { platform: 'web', source: 'Hackaday', key: 'c' },
+    { platform: 'web', source: 'Ars Technica', key: 'd' },
+    { platform: 'youtube', source: 'IGN', key: 'e' },
+    { platform: 'youtube', source: 'IGN', key: 'f' },
+    { platform: 'youtube', source: 'IGN', key: 'g' },
+  ];
+  const capped = capGeekSources(geekRows, 2);
+  ok('泛极客单源最多 2 条', capped.filter((r) => r.source === 'Hackaday').length === 2, String(capped.filter((r) => r.source === 'Hackaday').length));
+  ok('另一个极客源不受影响', capped.filter((r) => r.source === 'Ars Technica').length === 1);
+  ok('视频源不受单源上限约束', capped.filter((r) => r.platform === 'youtube').length === 3);
 }
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail

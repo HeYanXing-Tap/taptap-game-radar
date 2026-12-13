@@ -183,6 +183,7 @@ function signedQuery(params: Record<string, string | number>, mixin: string): st
 }
 
 interface RawItem {
+  mid?: unknown;
   play?: unknown;
   pic?: unknown;
   title?: unknown;
@@ -452,6 +453,8 @@ export async function searchPlays(
 
 export interface BiliVideo {
   bvid: string;
+  /** 投稿 UP 主 mid，搜索接口会带，空间接口没有（按 mid 查的不用它） */
+  mid?: string;
   title: string;
   url: string;
   author: string;
@@ -609,6 +612,7 @@ export async function searchHot(
       const pub = toNum(it.pubdate);
       out.push({
         bvid,
+        mid: str(it.mid).trim() || undefined,
         title,
         url: `https://www.bilibili.com/video/${bvid}`,
         author,
@@ -637,7 +641,7 @@ export async function searchHot(
  * vlist 的字段和站内搜索不同（created/play/length），这里单独解析，不套 toVideo。
  * 任何失败返回 null，不抛异常。
  */
-export async function spaceVideos(mid: string, opts: { limit?: number } = {}): Promise<BiliVideo[] | null> {
+export async function spaceVideos(mid: string, opts: { limit?: number; name?: string } = {}): Promise<BiliVideo[] | null> {
   const m = String(mid ?? '').trim();
   if (!/^\d+$/.test(m)) return null;
   const limit = Math.min(Math.max(Math.trunc(opts?.limit ?? 20) || 20, 1), 50);
@@ -663,7 +667,21 @@ export async function spaceVideos(mid: string, opts: { limit?: number } = {}): P
       const retry = `https://api.bilibili.com/x/space/wbi/arc/search?${signedQuery(params, mixin)}`;
       j = await api(retry, cookie);
     }
-    if (!j || j.code !== 0) return null;
+    if (!j || j.code !== 0) {
+      if (process.env.BILI_DEBUG) console.error('[space]', m, 'code=', j?.code, 'msg=', j?.message);
+      // 空间接口被 -412 限流时，退到「搜 UP 主名 + 结果里按 mid 过滤」，比整路放弃稳
+      if (opts?.name) {
+        const byName = await searchHot(opts.name, { days: 3, limit: 50, order: 'pubdate' });
+        if (byName) {
+          // 搜索接口的 mid 字段常年为空，退回按 UP 主名精确匹配（去掉空白后比对）
+          const want = opts.name.replace(/\s+/g, '');
+          const hit = byName.filter((v) => v.author.replace(/\s+/g, '') === want);
+          if (hit.length) return hit.slice(0, limit);
+          return byName.filter((v) => v.mid === m).slice(0, limit);
+        }
+      }
+      return null;
+    }
     const vlist = obj(obj(obj(j.data)?.list)?.vlist);
     const rows = Array.isArray(vlist) ? (vlist as Record<string, unknown>[]) : [];
     const out: BiliVideo[] = [];

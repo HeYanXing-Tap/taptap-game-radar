@@ -74,25 +74,49 @@
       {
         "mid": "1636034895",
         "name": "绝区零"
+      },
+      {
+        "mid": "1955897084",
+        "name": "鸣潮"
+      },
+      {
+        "mid": "1340190821",
+        "name": "崩坏星穹铁道"
+      },
+      {
+        "mid": "3461576715667734",
+        "name": "无限暖暖"
+      },
+      {
+        "mid": "3546636978489848",
+        "name": "异环"
+      },
+      {
+        "mid": "3493283531590620",
+        "name": "影之刃零"
+      },
+      {
+        "mid": "35046997",
+        "name": "TapTap发现好游戏"
+      },
+      {
+        "mid": "318432901",
+        "name": "米哈游"
       }
     ],
     "geekKeywords": [
-      "手搓 游戏",
-      "自制 外设",
-      "虚幻5 实机"
+      "手搓掌机",
+      "自制手柄",
+      "虚幻5实机",
+      "独立游戏实机"
     ],
-    "geekMinPlays": 20000
+    "geekMinPlays": 15000
   },
   "geek": [
     {
       "id": "hackaday",
       "name": "Hackaday",
       "url": "https://hackaday.com/feed/"
-    },
-    {
-      "id": "soranews24",
-      "name": "SoraNews24",
-      "url": "https://soranews24.com/feed/"
     },
     {
       "id": "arstechnica",
