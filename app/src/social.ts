@@ -895,7 +895,7 @@ function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.now()): S
       gallery,
       altUrls,
       alt_urls: altUrls,
-      bucket: s.bucket,
+      bucket: normalizeBucket(s.bucket),
       has_gameplay: s.has_gameplay,
       is_official_video: s.is_official_video,
       asia_edge: s.asia_edge,
