@@ -13,7 +13,7 @@ import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
 import { computeNewFlags, growthFromRising, isNewWithin, rankRising } from '../src/export.ts';
-import { BILI_SIGNAL, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isMainstreamAaa, isOverseasEnglish, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
+import { BILI_SIGNAL, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cleanGallery, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isMainstreamAaa, isOverseasEnglish, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
 import { readFileSync } from 'node:fs';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
@@ -581,6 +581,8 @@ console.log('\n[17] 推特素材：四桶归一 / 国内一手硬规则 / 大作
     { platform: 'youtube', source: 'IGN', key: 'g' },
   ];
   const capped = capGeekSources(geekRows, 2);
+  const cleaned = cleanGallery(['https://a/x.jpg', 'https://a/wp-content/themes/t/img/share_in.png', 'https://a/wp-content/themes/t/img/share_twitter.png?w=400', 'https://a/y.jpg?w=400']);
+  ok('分享图标不进多图（share_in/share_twitter）', cleaned.length === 2, String(cleaned.length));
   ok('泛极客单源最多 2 条', capped.filter((r) => r.source === 'Hackaday').length === 2, String(capped.filter((r) => r.source === 'Hackaday').length));
   ok('另一个极客源不受影响', capped.filter((r) => r.source === 'Ars Technica').length === 1);
   ok('视频源不受单源上限约束', capped.filter((r) => r.platform === 'youtube').length === 3);

@@ -506,7 +506,7 @@ export function cleanGallery(list: string[]): string[] {
   for (const raw of list) {
     const u = String(raw ?? '').trim();
     if (!u) continue;
-    if (/(avatar|logo|icon|sprite|emoji|badge|pixel|share_face|favicon|placeholder|spacer)/i.test(u)) continue;
+    if (/(avatar|logo|icon|sprite|emoji|badge|pixel|share_|sharing|favicon|placeholder|spacer)/i.test(u)) continue;
     let path = u;
     try {
       path = new URL(u).pathname;
