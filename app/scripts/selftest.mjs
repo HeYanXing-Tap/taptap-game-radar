@@ -19,9 +19,9 @@ import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 let pass = 0;
 let fail = 0;
@@ -588,9 +588,6 @@ console.log('\n[17] 推特素材：四桶归一 / 国内一手硬规则 / 大作
   ok('视频源不受单源上限约束', capped.filter((r) => r.platform === 'youtube').length === 3);
 }
 
-console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
-} 失败\n`);
-process.exit(fail === 0 ? 0 : 1);
 
 console.log('\n[封面] 缓存命中但盘上没文件时要重下 · 失败负缓存');
 {
@@ -601,3 +598,46 @@ console.log('\n[封面] 缓存命中但盘上没文件时要重下 · 失败负�
   ok('路径穿越 → false', coverFileExists('data/covers/../a.jpg', dir) === false);
   ok('空路径 → false', coverFileExists('', dir) === false);
 }
+
+console.log('\n[发布门禁] 缺文件 / 空数据 / 坏 JSON 都必须被挡住');
+{
+  const { checkPublish } = await import('./check-publish.mjs');
+  const mk = (files) => {
+    const dir = mkdtempSync(join(tmpdir(), 'pub-'));
+    for (const [rel, body] of Object.entries(files)) {
+      const p = join(dir, rel);
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, typeof body === 'string' ? body : JSON.stringify(body));
+    }
+    return dir;
+  };
+  const good = {
+    'index.html': '<html>' + 'x'.repeat(400) + '</html>',
+    'app.js': 'x'.repeat(2000),
+    'data/game-14.json': { radar: 'game', days: 14, entries: [{ id: 1 }], fresh: [] },
+    'data/topic-14.json': { radar: 'topic', days: 14, entries: [{ id: 1 }] },
+    'data/archive-weekly.json': [{ key: 'w1', label: '第 1 周' }],
+    'data/social-72.json': { win: 72, entries: [] },
+  };
+  const dGood = mk(good);
+  ok('齐全的发布目录 → 通过', checkPublish(dGood).length === 0, checkPublish(dGood).join('; '));
+
+  const dNoGame = mk({ ...good, 'data/game-14.json': { entries: [] } });
+  ok('game-14 为空 → 拦下', checkPublish(dNoGame).some((x) => x.includes('game-14')), checkPublish(dNoGame).join('; '));
+
+  const dNoArch = mk(Object.fromEntries(Object.entries(good).filter(([k]) => k !== 'data/archive-weekly.json')));
+  ok('缺 archive-weekly → 拦下', checkPublish(dNoArch).some((x) => x.includes('缺少 data/archive-weekly.json')), checkPublish(dNoArch).join('; '));
+
+  const dBadJson = mk({ ...good, 'data/topic-14.json': '{oops' });
+  ok('坏 JSON → 拦下', checkPublish(dBadJson).some((x) => x.includes('不是合法 JSON')), checkPublish(dBadJson).join('; '));
+
+  const dNoSocial = mk({ ...good, 'data/social-72.json': { win: 72 } });
+  ok('social 缺 entries → 拦下', checkPublish(dNoSocial).some((x) => x.includes('social-72')), checkPublish(dNoSocial).join('; '));
+
+  const dEmptyApp = mk({ ...good, 'app.js': 'x' });
+  ok('app.js 过小 → 拦下', checkPublish(dEmptyApp).some((x) => x.includes('app.js')), checkPublish(dEmptyApp).join('; '));
+}
+
+console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
+} 失败\n`);
+process.exit(fail === 0 ? 0 : 1);

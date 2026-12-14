@@ -205,9 +205,30 @@ function flagsClear(kind) {
 }
 
 async function api(path) {
-  const r = await fetch(path, { cache: 'no-store' });
-  if (!r.ok) throw new Error(`${r.status} ${path}`);
-  return r.json();
+  let r;
+  try {
+    r = await fetch(path, { cache: 'no-store' });
+  } catch (e) {
+    console.error(`[radar] 网络请求失败：${path}`, e);
+    throw new Error(`网络请求失败：${path}`);
+  }
+  if (!r.ok) {
+    console.error(`[radar] 数据加载失败：HTTP ${r.status} ${path}`);
+    throw new Error(`HTTP ${r.status}：${path}`);
+  }
+  try {
+    return await r.json();
+  } catch (e) {
+    console.error(`[radar] JSON 解析失败：${path}`, e);
+    throw new Error(`数据格式错误：${path}`);
+  }
+}
+
+// 失败了就明说，别让人对着「载入中…」等下去；按钮原地重试，不刷新页面。
+function failBox(el, err, retry) {
+  const msg = err && err.message ? err.message : String(err);
+  console.error('[radar] 页面数据加载失败：', msg);
+  el.innerHTML = `<div class="empty fail">数据加载失败<span class="fail-sub">${esc(msg)}</span><button type="button" class="retrybtn" data-retry="${esc(retry)}">点击重试</button></div>`;
 }
 
 /**
@@ -790,7 +811,11 @@ async function renderBoard(radar) {
   const key = `${radar}-${state.days}-${state.all}`;
   let data = state.cache.get(key);
   if (!data) {
-    data = await getBoard(radar, state.days, state.all);
+    try {
+      data = await getBoard(radar, state.days, state.all);
+    } catch (e) {
+      return failBox(el, e, `board:${radar}`);
+    }
     state.cache.set(key, data);
   }
   if (!data.entries.filter((e) => state.all || e.pass !== false).length) {
@@ -1210,14 +1235,19 @@ async function renderArchive() {
       })
     );
   } catch (e) {
-    el.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    failBox(el, e, 'archive');
   }
 }
 
 async function renderSources() {
   const el = $('#view-sources');
   el.innerHTML = '<div class="empty">载入中…</div>';
-  const rows = await getSources();
+  let rows;
+  try {
+    rows = await getSources();
+  } catch (e) {
+    return failBox(el, e, 'sources');
+  }
   el.innerHTML = `
     <table>
       <thead><tr><th>信源</th><th>角色</th><th>分级</th><th>产出</th><th>最近成功</th><th>状态</th></tr></thead>
@@ -1267,10 +1297,14 @@ async function loadSocial() {
   if (hit) { state.socData = { win: state.socWin, entries: hit.entries || [] }; return state.socData; }
   try {
     const r = await fetch(`data/social-${state.socWin}.json`, { cache: 'no-store' });
-    const j = r.ok ? await r.json() : { entries: [] };
+    if (!r.ok) throw new Error(`HTTP ${r.status}：data/social-${state.socWin}.json`);
+    const j = await r.json();
     state.cache.set(key, j);
+    state.socError = '';
     state.socData = { win: state.socWin, entries: j.entries || [] };
-  } catch {
+  } catch (e) {
+    console.error('[radar] 推特素材加载失败：', e);
+    state.socError = e && e.message ? e.message : String(e);
     state.socData = { win: state.socWin, entries: [] };
   }
   return state.socData;
@@ -1402,9 +1436,13 @@ async function renderSocial() {
   const root = $('#view-social');
   if (!root) return;
   const doneCount = [...socDone()].length;
+  if (state.socError && (!state.socData || state.socData.win !== state.socWin)) {
+    return failBox(root, new Error(state.socError), 'social');
+  }
   if (!state.socData || state.socData.win !== state.socWin) {
     root.innerHTML = '<div class="empty">推特素材加载中…</div>';
     await loadSocial();
+    if (state.socError) return failBox(root, new Error(state.socError), 'social');
   }
   const all = state.socData.entries || [];
   const list = socFiltered(all);
@@ -1639,6 +1677,30 @@ document.addEventListener('click', (e) => {
   if (g && !g.hidden && !e.target.closest('#gmenu') && !e.target.closest('#gear')) setGear(false);
 });
 $('#copyfav').addEventListener('click', copyFavorites);
+// 「点击重试」：清掉这一块的缓存重拉，不整页刷新（别的 Tab 已经拿到的数据不用重来）。
+document.addEventListener('click', (e) => {
+  const rt = e.target.closest && e.target.closest('[data-retry]');
+  if (!rt) return;
+  e.preventDefault();
+  const k = rt.dataset.retry || '';
+  if (k.startsWith('board:')) {
+    const radar = k.slice(6);
+    state.cache.delete(`${radar}-${state.days}-${state.all}`);
+    renderBoard(radar);
+  } else if (k === 'social') {
+    state.socError = '';
+    state.socData = null;
+    state.cache.delete(`social-${state.socWin}`);
+    renderSocial();
+  } else if (k === 'archive') {
+    state.cache.clear();
+    renderArchive();
+  } else if (k === 'sources') {
+    state.cache.clear();
+    renderSources();
+  }
+});
+
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#gmenu') && !$('#gmenu').hidden) {

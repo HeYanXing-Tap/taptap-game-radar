@@ -229,30 +229,62 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
-          # 先取回上一次发布的产物，再覆盖本次生成的文件：
-          # social 轻轮只产 social-*.json，不能把 game/topic/存档 的数据一起抹掉。
+          set -euo pipefail
+          AUTH="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           rm -rf .ghp
-          if git clone -q --depth 1 -b gh-pages "https://github.com/${GITHUB_REPOSITORY}.git" .ghp 2>/dev/null; then
-            rm -rf .ghp/.git
-          else
+
+          # 先确认远端到底有没有 gh-pages：网络/鉴权失败必须让 job 报错，
+          # 绝不能吞掉错误后当成「首次建站」用空目录覆盖远端（12-13 事故的根因）。
+          # git ls-remote --exit-code：0=有匹配；2=没有匹配；其他=访问失败。
+          set +e
+          git ls-remote --exit-code --heads "$AUTH" gh-pages >/dev/null 2>&1
+          RC=$?
+          set -e
+          if [ "$RC" -eq 0 ]; then
+            git clone -q --depth 20 -b gh-pages "$AUTH" .ghp
+            echo "已取回 gh-pages（保留发布历史，增量提交）"
+          elif [ "$RC" -eq 2 ]; then
+            echo "远端还没有 gh-pages，按首次建站处理"
             mkdir -p .ghp
+          else
+            echo "无法访问远端仓库（网络/鉴权失败，ls-remote 退出码 $RC），中止发布" >&2
+            exit 1
           fi
-          cp -R app/public/. .ghp/
+
+          # social 轻轮只产 data/social-*.json：只覆盖这几个文件。
+          # full/light 轮才同步整站。整目录覆盖正是 12-13 删掉主站数据的原因。
+          if [ "${SOCIAL_ONLY:-}" = "true" ]; then
+            mkdir -p .ghp/data
+            cp -f app/public/data/social-*.json .ghp/data/
+            echo "social 轮：只更新 social 数据文件（其余文件保持上一版）"
+          else
+            cp -R app/public/. .ghp/
+            echo "full/light 轮：同步整站"
+          fi
           touch .ghp/.nojekyll
+
+          # 发布前门禁：缺文件 / JSON 坏 / 数据为空，直接阻断推送。
+          node app/scripts/check-publish.mjs .ghp
+
           cd .ghp
-          git init -q
-          git checkout -q -b gh-pages
+          if [ ! -d .git ]; then
+            git init -q -b gh-pages
+          fi
+          git config user.name "game-radar-bot"
+          git config user.email "game-radar-bot@users.noreply.github.com"
           git add -A
-          git -c user.name="game-radar-bot" \
-              -c user.email="game-radar-bot@users.noreply.github.com" \
-              commit -q --allow-empty -m "站点 $(date -u '+%Y-%m-%d %H:%M') UTC"
+          if git diff --cached --quiet; then
+            echo "没有变更，跳过发布"
+            exit 0
+          fi
+          git commit -q -m "站点 $(date -u '+%Y-%m-%d %H:%M') UTC"
           for i in 1 2 3; do
-            if git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages; then
-              echo "已发布到 gh-pages"; exit 0
+            if git push -q "$AUTH" HEAD:gh-pages; then
+              echo "已发布到 gh-pages（增量提交，无 force）"
+              exit 0
             fi
-            echo "第 $i 次发布失败，3 秒后重试"
-            sleep 3
+            echo "第 $i 次发布失败，5 秒后重试"
+            sleep 5
           done
-          echo "gh-pages 连续发布失败；数据已在缓存库里，下一轮会再发"
-          exit 0
+          echo "gh-pages 连续发布失败；已中止，等人工排查" >&2
+          exit 1
