@@ -381,6 +381,12 @@ async function main(): Promise<void> {
     }
 
     case 'social': {
+      // 6 小时 social 轻轮顺带跑一遍主线采集（只抓 RSS/站点，不跑 Steam/B 站发现），
+      // 否则「主库→推特」的图文桥只能看到上一轮全量抓到的稿子。
+      if (!has('dry') && !has('rescore') && !has('nocollect')) {
+        const c = await collect(true);
+        log(`social: 先抓一轮主线（${c.sources} 个源，成功 ${c.ok}，新增 ${c.inserted}${c.failed ? `，失败 ${c.failed}` : ''}）`);
+      }
       const r = await runSocial({ limit: Number(flag('limit') ?? 50), dry: has('dry'), rescore: has('rescore') });
       log(`social: 候选 ${r.candidates} 条，本轮打分 ${r.scored}${r.failed ? `（失败 ${r.failed}）` : ''}，导出 ${JSON.stringify(r.counts)}`);
       for (const e of r.top.slice(0, 10)) {
