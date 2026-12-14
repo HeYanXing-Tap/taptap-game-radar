@@ -1485,7 +1485,7 @@ async function renderSocial() {
   const wins = [[24, '24h'], [48, '48h'], [72, '72h']]
     .map(([h, label]) => `<button class="pill${state.socWin === h ? ' on' : ''}" type="button" data-soc="win" data-w="${h}">${label}</button>`)
     .join('');
-  const toggle = (k, on, label) => `<label class="chk"><input type="checkbox" data-soc="${k}"${on ? ' checked' : ''} /><span>${label}</span></label>`;
+  const toggle = (k, on, label) => `<label class="tg sm"><input type="checkbox" data-soc="${k}"${on ? ' checked' : ''} />${label}</label>`;
   root.innerHTML = `
     <div class="soc-bar">
       <div class="soc-row">
