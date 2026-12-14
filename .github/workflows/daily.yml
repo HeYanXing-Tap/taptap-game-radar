@@ -230,7 +230,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          rm -rf .ghp && mkdir -p .ghp
+          # 先取回上一次发布的产物，再覆盖本次生成的文件：
+          # social 轻轮只产 social-*.json，不能把 game/topic/存档 的数据一起抹掉。
+          rm -rf .ghp
+          if git clone -q --depth 1 -b gh-pages "https://github.com/${GITHUB_REPOSITORY}.git" .ghp 2>/dev/null; then
+            rm -rf .ghp/.git
+          else
+            mkdir -p .ghp
+          fi
           cp -R app/public/. .ghp/
           touch .ghp/.nojekyll
           cd .ghp
