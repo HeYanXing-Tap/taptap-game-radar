@@ -28,6 +28,8 @@ interface SocialCfg {
     uids: Array<{ mid: string; name: string }>;
   };
   geek: Array<{ id: string; name: string; url: string }>;
+  /** 重点关注国产新游：命中标题即进「测试/节点」快车道 */
+  milestoneWatchlist?: string[];
   limits: { maxCandidates: number; scorePerRun: number; exportMinTotal: number; altUrlsPerCard: number };
 }
 
@@ -68,8 +70,34 @@ export const BILI_NOISE = /反应|reaction|解析|逐帧|锐评|杂谈|吐槽|�
 
 export const BILI_SIGNAL = /实机|首曝|PV|预告|演示|定档|测试招募|测试开启|首测|前瞻|概念片|宣传片|角色实机|角色演示|战斗演示|技能展示/i;
 /** 国内媒体：它们的欧美新闻多是二手回流。 */
-export const DOMESTIC_MEDIA = /游民|3DM|游研社|机核|游戏葡萄|触乐|篝火/i;
+export const DOMESTIC_MEDIA = /游民|3DM|游研社|机核|游戏葡萄|触乐|篝火|游戏大观|GameLook|indienova/i;
 export const BILI_OFFICIAL_HINT = /官方|工作室|游戏|Game|Studio|PlayStation|IGN|TapTap|米哈游|鹰角|库洛|叠纸|腾讯|网易|世嘉|卡普空|任天堂|索尼|微软/i;
+
+/* 国内游戏节点快车道：测试招募/预下载/定档这类新闻常常没有新视频，海外玩家却很买账。 */
+export const MILESTONE_SIGNAL =
+  /测试招募|招募开启|开启招募|首测|二测|三测|限量测试|删档测试|保密测试|测试开启|开测|资格发放|预下载|预载|公测|首发|定档|上线|预约破|预约数破|预约人数破|预约里程碑|开启预约/;
+/** 换皮/私服/攻略这类「节点词」也要拦掉，别让垃圾手游借道出榜。 */
+export const MILESTONE_NOISE =
+  /传奇|一刀999|折扣服|BT版|返利|私服|攻略|兑换码|礼包码|维护公告|停机更新|合服/i;
+/** 硬件/数码也会「首发/定档」，得同时出现游戏语境才收（否则一加手机、小米手表会占满节点名额）。 */
+export const MILESTONE_CONTEXT = /《|游戏|手游|端游|二游|新游|开服|网游|单机|Steam|PS5|PS4|Switch|Xbox|主机|版本/;
+
+/** 节点快车道的独立送审名额，不挤占 B 站/图文/YouTube 的配额。 */
+export const MILESTONE_QUOTA = 8;
+
+/** 标题是不是「测试/预下载/定档」类节点新闻（且不是换皮/私服/攻略垃圾）。 */
+export function isMilestoneTitle(title: string): boolean {
+  const t = (title ?? '').trim();
+  if (!t) return false;
+  return MILESTONE_SIGNAL.test(t) && MILESTONE_CONTEXT.test(t) && !MILESTONE_NOISE.test(t);
+}
+
+/** 节点新闻是否命中「重点关注国产新游」白名单。 */
+export function milestonePriorityOf(title: string, summary: string, watch: string[]): boolean {
+  // 标题常常不写游戏名（「腾讯新游预载开启」），摘要里有「《异人之下》…」也算命中
+  const t = `${title ?? ''} ${summary ?? ''}`;
+  return (watch || []).some((w) => Boolean(w) && t.includes(w));
+}
 
 /* ------------------------------------------------------------------ 类型 */
 
@@ -99,6 +127,10 @@ export interface SocialCandidate {
   cnExclusive?: boolean;
   /** 主库预筛/细评分，用来给图文候选排优先级 */
   priority?: number;
+  /** 国内游戏节点快车道（测试招募/预下载/定档），走独立配额与松绑打分 */
+  milestone?: boolean;
+  /** 命中国产新游白名单的节点条目，送审优先级最高 */
+  milestonePriority?: boolean;
 }
 
 export interface SocialScore {
@@ -481,12 +513,66 @@ function fetchExistingMedia(): SocialCandidate[] {
       priority: Math.max(r.topic_score ?? 0, r.pre_total ?? 0),
     });
   }
+
+  // 节点快车道：近 72 小时、国内媒体、标题命中节点词就够，不要求主库分数。
+  // 这类新闻往往没有新视频（只有海报/公告），但海外玩家对「能报名/能预下载/有日期」非常买账。
+  const watch = socialConfig().milestoneWatchlist ?? [];
+  const seen = new Set(out.map((c) => c.key));
+  const milestoneRows = q<{
+    url: string;
+    title: string;
+    image: string | null;
+    summary: string | null;
+    published_at: string | null;
+    name: string;
+  }>(
+    `SELECT i.url, i.title, i.image, i.summary, i.published_at, s.name
+       FROM items i JOIN sources s ON s.id = i.source_id
+      WHERE s.region = 'cn' AND s.type != 'bili'
+        AND substr(COALESCE(i.published_at, i.fetched_at), 1, 10) >= date('now', '-4 days')
+      ORDER BY i.published_at DESC
+      LIMIT 500`,
+  );
+  for (const r of milestoneRows) {
+    const title = r.title ?? '';
+    if (!title || !r.url) continue;
+    if (!isMilestoneTitle(title)) continue;
+    if (!DOMESTIC_MEDIA.test(r.name)) continue;
+    if (!withinHours(r.published_at, SOCIAL_WINDOW_H)) continue;
+    const key = `web:${urlKey(r.url)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const image = r.image && r.image !== '' ? r.image : null;
+    out.push({
+      key,
+      platform: 'web',
+      mediaType: 'image',
+      title,
+      url: r.url,
+      image,
+      gallery: image ? [image] : [],
+      altUrls: [],
+      publishedAt: r.published_at,
+      author: r.name,
+      plays: 0,
+      summary: (r.summary ?? '').slice(0, 240),
+      sourceName: r.name,
+      domestic: true,
+      priority: 100,
+      milestone: true,
+      milestonePriority: milestonePriorityOf(title, r.summary ?? '', watch),
+    });
+  }
   return out;
 }
 
 /** 图文类候选补 gallery：抓一次页面，找 og:image 与正文大图，最多 4 张。 */
 async function fillGallery(list: SocialCandidate[]): Promise<void> {
-  const targets = list.filter((c) => c.mediaType === 'image' && c.gallery.length < 4).slice(0, 36);
+  // 节点类先补：它们常常只有正文海报，没有封面
+  const targets = list
+    .filter((c) => c.mediaType === 'image' && c.gallery.length < 4)
+    .sort((a, b) => Number(Boolean(b.milestone)) - Number(Boolean(a.milestone)))
+    .slice(0, 36);
   for (let i = 0; i < targets.length; i += 3) {
     const batch = targets.slice(i, i + 3);
     await Promise.all(
@@ -494,7 +580,8 @@ async function fillGallery(list: SocialCandidate[]): Promise<void> {
         const r = await politeFetch(c.url, { timeoutMs: 12000, headers: { 'user-agent': 'Mozilla/5.0 (compatible; GameRadar/1.0)' } });
         if (!r.ok) return;
         const imgs = extractGallery(r.body, c.url, c.image);
-        if (imgs.length > c.gallery.length) c.gallery = imgs.slice(0, 4);
+        const clean = cleanGallery(imgs);
+        if (clean.length > c.gallery.length) c.gallery = clean.slice(0, 4);
       }),
     );
   }
@@ -506,7 +593,7 @@ export function cleanGallery(list: string[]): string[] {
   for (const raw of list) {
     const u = String(raw ?? '').trim();
     if (!u) continue;
-    if (/(avatar|logo|icon|sprite|emoji|badge|pixel|share_|sharing|favicon|placeholder|spacer)/i.test(u)) continue;
+    if (/(avatar|logo|icon|sprite|emoji|badge|pixel|share_|sharing|favicon|placeholder|spacer|lazy\.png|qcode|wpbjt|wxdy|themer\/)/i.test(u)) continue;
     let path = u;
     try {
       path = new URL(u).pathname;
@@ -523,6 +610,9 @@ export function cleanGallery(list: string[]): string[] {
     out.push(u);
     if (out.length >= 4) break;
   }
+  // 游民等站点的文章封面预览图与正文首图常是同一场景的两份文件，
+  // 去掉 /new_preview/ 封面，避免抽屉里出现两张几乎一样的缩略图。
+  if (out.length >= 3) return out.filter((u) => !/\/new_preview\//.test(u));
   return out;
 }
 
@@ -647,7 +737,8 @@ export async function fetchAll(): Promise<SocialPrescreen> {
       drop('没有视频链接');
       continue;
     }
-    if (c.mediaType === 'image' && !c.gallery.length) {
+    // 节点类新闻允许先无图进候选：fillGallery 会去正文补海报，补不到也放行（运营可配官方图）
+    if (c.mediaType === 'image' && !c.gallery.length && !c.milestone) {
       drop('没有可用图片');
       continue;
     }
@@ -659,7 +750,7 @@ export async function fetchAll(): Promise<SocialPrescreen> {
       drop('B 站二创/解说');
       continue;
     }
-    if (isSecondHand(c, corpus)) {
+    if (!c.milestone && isSecondHand(c, corpus)) {
       drop('国内二手回流');
       continue;
     }
@@ -669,7 +760,17 @@ export async function fetchAll(): Promise<SocialPrescreen> {
   }
 
   await fillGallery(kept);
-  const merged = mergeCandidates(kept, socialConfig().limits.altUrlsPerCard).slice(0, socialConfig().limits.maxCandidates);
+  // 补图之后仍然一张有效图都没有的图文，直接淘汰：否则线上是黑卡 + 「4 图」假角标
+  const withMedia = kept.filter((c) => {
+    if (c.mediaType === 'video') return true;
+    c.gallery = cleanGallery(c.gallery);
+    if (!c.image && c.gallery.length === 0) {
+      drop('无有效图片');
+      return false;
+    }
+    return true;
+  });
+  const merged = mergeCandidates(withMedia, socialConfig().limits.altUrlsPerCard).slice(0, socialConfig().limits.maxCandidates);
   return {
     list: merged,
     dropped,
@@ -793,13 +894,14 @@ async function scoreOne(c: SocialCandidate): Promise<number | null> {
     shareability: Number(raw.shareability) || 0,
     taptap_fit: Number(raw.taptap_fit) || 0,
     why: String(raw.why ?? '').slice(0, 80),
-    cn_hook: String(raw.cn_hook ?? '').slice(0, 60),
+    cn_hook: String(raw.cn_hook ?? '').replace(/[*`]/g, '').slice(0, 60),
     tweet_hook: String(raw.tweet_hook ?? '').slice(0, 280),
     tweet_reply_bait: String(raw.tweet_reply_bait ?? '').slice(0, 240),
-    media_tip: String(raw.media_tip ?? '').slice(0, 40),
+    media_tip: String(raw.media_tip ?? '').replace(/[*`]/g, '').slice(0, 40),
   };
   // 纯 CG / 复刻合集 / 常规更新：视觉上限 2 分、总分封 60，避免霸屏
-  const cgish = !s.has_gameplay && (s.bucket === 'debate' || /collection|remaster|合集|复刻/i.test(c.title));
+  // 测试/预下载节点本来就可能没有新视频（只有海报/公告），不按「纯 CG 播片」压分
+  const cgish = !c.milestone && !s.has_gameplay && (s.bucket === 'debate' || /collection|remaster|合集|复刻/i.test(c.title));
   if (cgish) {
     s.visual_hook = Math.min(s.visual_hook, 2);
     s.is_mainstream_aaa = s.is_mainstream_aaa || isMainstreamAaa(c);
@@ -820,11 +922,24 @@ export function pickForScoring(list: SocialCandidate[], scored: Set<string>, lim
   const byPlay = (a: SocialCandidate, b: SocialCandidate) =>
     b.plays - a.plays || ageHours(a.publishedAt) - ageHours(b.publishedAt);
 
-  const bili = fresh.filter((c) => c.platform === 'bilibili').sort(byPlay);
-  const image = fresh.filter((c) => c.mediaType === 'image' || c.platform === 'web')
+  // 节点快车道：白名单优先，其次其他节点；独立保底名额，不占正常配额。
+  const milestones = fresh
+    .filter((c) => c.milestone)
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.milestonePriority)) - Number(Boolean(a.milestonePriority)) ||
+        ageHours(a.publishedAt) - ageHours(b.publishedAt),
+    )
+    .slice(0, Math.min(MILESTONE_QUOTA, limit));
+  const picked: SocialCandidate[] = [...milestones];
+  const taken = new Set(milestones.map((c) => c.key));
+  const rest = fresh.filter((c) => !taken.has(c.key));
+
+  const bili = rest.filter((c) => c.platform === 'bilibili').sort(byPlay);
+  const image = rest.filter((c) => (c.mediaType === 'image' || c.platform === 'web') && !c.milestone)
     .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || ageHours(a.publishedAt) - ageHours(b.publishedAt));
   const ytPriority = /wholesome|devolver|gematsu/i;
-  const yt = fresh.filter((c) => c.platform === 'youtube')
+  const yt = rest.filter((c) => c.platform === 'youtube')
     .sort((a, b) => {
       const pa = ytPriority.test(a.sourceName) ? 1 : 0;
       const pb = ytPriority.test(b.sourceName) ? 1 : 0;
@@ -832,7 +947,6 @@ export function pickForScoring(list: SocialCandidate[], scored: Set<string>, lim
       return byPlay(a, b);
     });
 
-  const picked: SocialCandidate[] = [];
   const take = (src: SocialCandidate[], quota: number) => {
     const room = Math.max(0, limit - picked.length);
     picked.push(...src.slice(0, Math.min(quota, room)));
@@ -843,9 +957,9 @@ export function pickForScoring(list: SocialCandidate[], scored: Set<string>, lim
 
   // 还有余量：按总量从大到小顺延
   if (picked.length < limit) {
-    const rest = [...bili.slice(SCORE_QUOTA.bili), ...image.slice(SCORE_QUOTA.image), ...yt.slice(SCORE_QUOTA.youtube)]
+    const spill = [...bili.slice(SCORE_QUOTA.bili), ...image.slice(SCORE_QUOTA.image), ...yt.slice(SCORE_QUOTA.youtube)]
       .sort(byPlay);
-    picked.push(...rest.slice(0, limit - picked.length));
+    picked.push(...spill.slice(0, limit - picked.length));
   }
   return picked.slice(0, limit);
 }
@@ -859,7 +973,7 @@ function writeJson(name: string, data: unknown): void {
   writeFileSync(join(OUT, name), JSON.stringify(data, null, 1), 'utf8');
 }
 
-interface SocialRow {
+export interface SocialRow {
   key: string;
   platform: string;
   media_type: string;
@@ -874,19 +988,23 @@ interface SocialRow {
   total: number;
 }
 
-function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.now()): SocialEntry[] {
+export function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.now()): SocialEntry[] {
   const minTotal = socialConfig().limits.exportMinTotal;
   const out: SocialEntry[] = [];
   for (const r of rows) {
     if (r.total == null || !r.score_json) continue;
-    if (r.total < minTotal) continue;
     const hrs = ageHours(r.published_at, now);
     if (hrs > maxHours || hrs > SOCIAL_WINDOW_H) continue;
     const s = JSON.parse(r.score_json) as SocialScore;
     if (isFakeOfficial(s)) continue;
+    // 稀缺题材单独放宽到 60 分：国内一手、或白名单新游节点（仍要过 60，防低质水稿）
+    const scarce = Boolean(s.cn_exclusive) || isMilestoneTitle(r.title);
+    if (r.total < Math.min(minTotal, scarce ? 60 : minTotal)) continue;
     const payload = JSON.parse(r.payload_json) as SocialCandidate;
     const altUrls = JSON.parse(r.alt_json || '[]') as Array<{ platform: string; url: string }>;
     const gallery = cleanGallery(JSON.parse(r.gallery_json || '[]') as string[]);
+    // 只有正文里的站点头图、没有真图的老数据，不要再上黑卡
+    if (r.media_type !== 'video' && !r.image && gallery.length === 0) continue;
     out.push({
       ...payload,
       platform: r.platform as SocialCandidate['platform'],
@@ -895,6 +1013,7 @@ function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.now()): S
       gallery,
       altUrls,
       alt_urls: altUrls,
+      published_at: r.published_at ?? undefined,
       bucket: normalizeBucket(s.bucket),
       has_gameplay: s.has_gameplay,
       is_official_video: s.is_official_video,

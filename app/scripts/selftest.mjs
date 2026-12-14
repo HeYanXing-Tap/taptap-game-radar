@@ -13,7 +13,7 @@ import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
 import { computeNewFlags, growthFromRising, isNewWithin, rankRising } from '../src/export.ts';
-import { BILI_SIGNAL, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cleanGallery, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isMainstreamAaa, isOverseasEnglish, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
+import { BILI_SIGNAL, MILESTONE_QUOTA, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cleanGallery, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isMainstreamAaa, isMilestoneTitle, isOverseasEnglish, milestonePriorityOf, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, rowsToEntries, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
 import { readFileSync } from 'node:fs';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
@@ -636,6 +636,77 @@ console.log('\n[发布门禁] 缺文件 / 空数据 / 坏 JSON 都必须被挡�
 
   const dEmptyApp = mk({ ...good, 'app.js': 'x' });
   ok('app.js 过小 → 拦下', checkPublish(dEmptyApp).some((x) => x.includes('app.js')), checkPublish(dEmptyApp).join('; '));
+}
+
+console.log('\n[18] 推特素材：国内游戏节点快车道');
+{
+  ok('预下载节点 → 命中', isMilestoneTitle('《异人之下》全网开启预下载，预约破 6000 万'));
+  ok('测试招募/定档 → 命中', isMilestoneTitle('《异环》首测定档 12 月 20 日，限量删档'));
+  ok('公测开测 → 命中', isMilestoneTitle('《白银之城》12 月 14 日全球公测开测'));
+  ok('传奇换皮开测 → 拦掉', isMilestoneTitle('复古传奇一刀999开测，上线送满级') === false);
+  ok('礼包码/攻略 → 拦掉', isMilestoneTitle('《某某》公测礼包码汇总 + 新手攻略') === false);
+  ok('维护公告 → 拦掉', isMilestoneTitle('《某某》12 月 15 日停机更新维护公告') === false);
+  ok('预载也算预下载节点', isMilestoneTitle('《异人之下》全网开启预载，PC 端预留 80GB'));
+  ok('硬件「首发/定档」不算游戏节点', isMilestoneTitle('一加Turbo 7系列定档12月17日 首发可拆卸风冷散热') === false);
+  ok('手表首发不算游戏节点', isMilestoneTitle('小米手表6售价2499元起：7天续航 首发专业网球模式') === false);
+
+  const watch = ['异人之下', '影之刃零', '无限暖暖'];
+  ok('白名单命中 → 优先', milestonePriorityOf('《异人之下》全网开启预下载', '', watch) === true);
+  ok('标题没写游戏名，摘要命中白名单也算', milestonePriorityOf('腾讯新游预载开启', '今日《异人之下》正式开启预下载', watch) === true);
+  ok('不在白名单 → 不优先', milestonePriorityOf('《某小厂》删档测试开启', '', watch) === false);
+  ok('节点独立配额为 8', MILESTONE_QUOTA === 8);
+
+  const cfg = JSON.parse(readFileSync(new URL('../config/social-sources.json', import.meta.url), 'utf8'));
+  ok('白名单已内置「异人之下」', (cfg.milestoneWatchlist || []).includes('异人之下'));
+  ok('白名单长度 ≥ 15', (cfg.milestoneWatchlist || []).length >= 15, String((cfg.milestoneWatchlist || []).length));
+
+  const mk = (over) => ({
+    key: over.key || 'k', platform: 'web', mediaType: 'image', title: '', url: 'u', image: 'x',
+    gallery: ['x'], altUrls: [], publishedAt: null, author: '', plays: 0, summary: '', sourceName: '游民星空', ...over,
+  });
+  const pool = [
+    ...Array.from({ length: 10 }, (_, i) => mk({ key: `m${i}`, milestone: true, priority: 100, milestonePriority: i % 2 === 0 })),
+    ...Array.from({ length: 30 }, (_, i) => mk({ key: `b${i}`, platform: 'bilibili', mediaType: 'video', plays: 90000 - i, sourceName: 'B站' })),
+    ...Array.from({ length: 30 }, (_, i) => mk({ key: `i${i}`, priority: 90 - i, sourceName: '机核' })),
+    ...Array.from({ length: 30 }, (_, i) => mk({ key: `y${i}`, platform: 'youtube', mediaType: 'video', sourceName: 'IGN' })),
+  ];
+  const picked = pickForScoring(pool, new Set(), 50);
+  const first8 = picked.slice(0, 8);
+  ok('节点条目排在送审最前', first8.every((c) => c.milestone));
+  ok('节点最多占 8 个保底名额', picked.filter((c) => c.milestone).length === 8, String(picked.filter((c) => c.milestone).length));
+  ok('白名单节点排在普通节点前', first8[0].milestonePriority === true && first8.filter((c) => c.milestonePriority).length === 5);
+  ok('节点不挤占原配额：仍凑满 50', picked.length === 50, String(picked.length));
+  ok('节点不影响 B 站保底', picked.filter((c) => c.platform === 'bilibili').length >= 18);
+
+  // 稀缺题材 60 分线：国内一手 / 白名单节点放宽到 60，但 59 分仍出局
+  const srow = (over = {}) => ({
+    key: 'r1',
+    platform: 'web',
+    media_type: 'video',
+    title: '某游戏公布一组新截图',
+    url: 'https://x/1',
+    image: 'https://x/1.jpg',
+    gallery_json: '[]',
+    alt_json: '[]',
+    published_at: new Date(Date.now() - 3600 * 1000).toISOString(),
+    payload_json: JSON.stringify({ domestic: true }),
+    score_json: JSON.stringify({
+      bucket: 'debate', cn_exclusive: false, is_official_video: false, has_gameplay: false,
+      asia_edge: false, is_mainstream_aaa: false, cn_hook: 'h', tweet_hook: 't', tweet_reply_bait: 'b',
+      media_tip: '', why: '',
+    }),
+    total: 62,
+    ...over,
+  });
+  const cnScore = (cn) => JSON.stringify({
+    bucket: 'debate', cn_exclusive: cn, is_official_video: false, has_gameplay: false,
+    asia_edge: false, is_mainstream_aaa: false, cn_hook: 'h', tweet_hook: 't', tweet_reply_bait: 'b',
+    media_tip: '', why: '',
+  });
+  ok('普通条目 62 分 → 仍被 65 线挡住', rowsToEntries([srow()], 48).length === 0);
+  ok('国内一手 62 分 → 走 60 分线入榜', rowsToEntries([srow({ score_json: cnScore(true) })], 48).length === 1);
+  ok('白名单节点 62 分 → 走 60 分线入榜', rowsToEntries([srow({ title: '《异人之下》开启预下载，预约破 6000 万' })], 48).length === 1);
+  ok('国内一手 59 分 → 60 分线仍然挡住', rowsToEntries([srow({ score_json: cnScore(true), total: 59 })], 48).length === 0);
 }
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
