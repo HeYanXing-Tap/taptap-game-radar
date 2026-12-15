@@ -1103,6 +1103,7 @@ async function renderArchive() {
   el.innerHTML = '<div class="empty">载入中…</div>';
   try {
     const weeks = await apiCached(DATA('archive-weekly'));
+    const picks = await apiCached(DATA('weekly-picks')).catch(() => null);
     if (!Array.isArray(weeks) || !weeks.length) {
       el.innerHTML = '<div class="empty">还没有可复盘的存档。云端每天跑一次后这里就会有数据。</div>';
       return;
@@ -1209,7 +1210,27 @@ async function renderArchive() {
       )
       .join('');
 
+    const wPool = { upcoming: '抢跑', launch: '首发', surge: '黑马' };
+    const picksBlock =
+      picks && (picks.topics?.length || picks.games?.length)
+        ? `<section class="wpk">
+            <div class="wpk-h"><b>本周精选</b><span>近 7 天 · 选题 ${picks.topics?.length || 0} · 游戏 ${picks.games?.length || 0}</span><button class="mini" data-copyweek>复制周报</button></div>
+            <div class="wpk-cols">
+              <div class="wpk-col"><h4>值得做的选题</h4>${
+                (picks.topics || [])
+                  .map((t) => `<a class="wpk-i" href="${esc(t.url)}" target="_blank" rel="noopener"><i>${t.total}</i><span>${esc(t.title)}</span></a>`)
+                  .join('') || '<div class="empty">这一周没有过线的选题</div>'
+              }</div>
+              <div class="wpk-col"><h4>值得关注的游戏</h4>${
+                (picks.games || [])
+                  .map((g) => `<a class="wpk-i" href="${esc(g.url)}" target="_blank" rel="noopener"><i>${g.score}</i><span>${esc(g.name)}</span><em>${esc(wPool[g.pool] || '')}</em></a>`)
+                  .join('') || '<div class="empty">这一周没有池子出货</div>'
+              }</div>
+            </div>
+          </section>`
+        : '';
     el.innerHTML = `
+      ${picksBlock}
       <div class="archbar">${weekSel}</div>
       <div class="wk">
         <section class="wk-col">
@@ -1226,6 +1247,19 @@ async function renderArchive() {
         ${rawRows || '<div class="empty">这一周的日报还没生成</div>'}
       </details>`;
 
+    const wbtn = el.querySelector('[data-copyweek]');
+    if (wbtn && picks) {
+      wbtn.addEventListener('click', async () => {
+        const lines = ['## 本周精选（近 7 天）', '', '### 值得做的选题'];
+        (picks.topics || []).forEach((t, i) =>
+          lines.push(`${i + 1}. ${t.title}（${t.total} 分 · ${t.source}）${t.angle ? `\n   角度：${t.angle}` : ''}\n   ${t.url}`)
+        );
+        lines.push('', '### 值得关注的游戏');
+        (picks.games || []).forEach((g, i) => lines.push(`${i + 1}. ${g.name}（${wPool[g.pool] || g.pool} · ${g.score} 分）\n   ${g.url}`));
+        await copyText(lines.join('\n'));
+        toast('已复制周报');
+      });
+    }
     el.querySelectorAll('[data-weeksel]').forEach((sel) =>
       sel.addEventListener('change', () => {
         state.week = sel.value;

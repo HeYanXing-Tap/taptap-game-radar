@@ -499,6 +499,49 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
   write('archive-weekly.json', weeks);
   counts.weeks = weeks.length;
 
+  // 选题周报（近 7 天）：给编辑一份「这周最值得看」的精选清单。
+  // 不靠 LLM 重新打分，只把近 7 天里质量分最高的选题、和各池最高分的游戏汇到一张纸上；
+  // 分数仍按原始 total 排（不乘时效衰减），周报的意义是「这周发生过的好东西」。
+  {
+    const wrNow = Date.now();
+    const wrTopics = board('topic', { days: 7, limit: 400, onlyPassing: false })
+      .filter((e) => e.total >= thresholdFor('topic', e.tier))
+      .sort((a, b) => b.total - a.total || String(b.published_at ?? '').localeCompare(String(a.published_at ?? '')))
+      .slice(0, 12)
+      .map((e) => ({
+        title: e.title,
+        total: e.total,
+        source: e.source_name,
+        published_at: e.published_at ?? null,
+        url: e.url,
+        angle: e.angle ?? null,
+        game: e.game_key ?? (e.games?.[0] ?? null),
+      }));
+    const wrPools = buildPools(
+      board('game', { days: 7, limit: 400, onlyPassing: false, ignoreWindow: true }),
+      { growth, hype },
+      watch
+    );
+    const wrGames = wrPools.all
+      .filter((e) => !!e.stage)
+      .sort((a, b) => Number(b.stage_score ?? 0) - Number(a.stage_score ?? 0))
+      .slice(0, 8)
+      .map((e) => ({
+        name: e.games?.[0] ?? e.title,
+        pool: e.stage,
+        score: Number(e.stage_score ?? 0),
+        verdict: e.verdict ?? '',
+        url: e.url,
+      }));
+    write('weekly-picks.json', {
+      generated_at: new Date(wrNow).toISOString(),
+      days: 7,
+      topics: wrTopics,
+      games: wrGames,
+    });
+    counts.weeklyPicks = wrTopics.length;
+  }
+
   stampAssets();
 
   if (digests.length) {
