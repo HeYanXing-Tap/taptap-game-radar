@@ -110,7 +110,15 @@
       "虚幻5实机",
       "独立游戏实机"
     ],
-    "geekMinPlays": 15000
+    "geekMinPlays": 15000,
+    "funKeywords": [
+      "AI做游戏",
+      "AI游戏开发",
+      "整活游戏",
+      "离谱游戏",
+      "自制游戏"
+    ],
+    "funMinPlays": 15000
   },
   "geek": [
     {
@@ -153,7 +161,7 @@
   ],
   "limits": {
     "maxCandidates": 260,
-    "scorePerRun": 50,
+    "scorePerRun": 64,
     "exportMinTotal": 65,
     "altUrlsPerCard": 3
   }

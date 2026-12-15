@@ -709,3 +709,21 @@ export async function spaceVideos(mid: string, opts: { limit?: number; name?: st
     return null;
   }
 }
+
+/**
+ * 按 bvid 取视频封面：主库桥接的 B 站「选题矿」条目没有图，用这条补。
+ * 失败返回空对象，不抛异常；一次最多查 12 个（api() 自带同域节流，别把 social 轻轮拖慢）。
+ */
+export async function bvidPics(bvids: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const cookie = await getCookie();
+  for (const raw of bvids.slice(0, 12)) {
+    const bvid = (raw ?? '').trim();
+    if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) continue;
+    const j = await api(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, cookie);
+    const d = obj(j?.data);
+    const pic = normalizePic(str(d?.pic));
+    if (pic) out[bvid] = pic;
+  }
+  return out;
+}

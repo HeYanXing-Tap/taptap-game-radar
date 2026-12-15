@@ -13,7 +13,7 @@ import { parseFeed } from './parsers.ts';
 import { politeFetch } from './fetch.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-import { gamePopular, searchHot, spaceVideos } from './bili.ts';
+import { bvidPics, gamePopular, searchHot, spaceVideos } from './bili.ts';
 import { chatJson } from './llm.ts';
 
 /* ------------------------------------------------------------------ 配置 */
@@ -26,6 +26,11 @@ interface SocialCfg {
     minPlaysFresh: number;
     freshHours: number;
     uids: Array<{ mid: string; name: string }>;
+    geekKeywords?: string[];
+    geekMinPlays?: number;
+    /** 趣味支线关键词（AI 做游戏/整活/离谱/自制），给国内视频补 quirk & geek 供给 */
+    funKeywords?: string[];
+    funMinPlays?: number;
   };
   geek: Array<{ id: string; name: string; url: string }>;
   /** 重点关注国产新游：命中标题即进「测试/节点」快车道 */
@@ -70,7 +75,7 @@ export const BILI_NOISE = /反应|reaction|解析|逐帧|锐评|杂谈|吐槽|�
 
 export const BILI_SIGNAL = /实机|首曝|PV|预告|演示|定档|测试招募|测试开启|首测|前瞻|概念片|宣传片|角色实机|角色演示|战斗演示|技能展示/i;
 /** 国内媒体：它们的欧美新闻多是二手回流。 */
-export const DOMESTIC_MEDIA = /游民|3DM|游研社|机核|游戏葡萄|触乐|篝火|游戏大观|GameLook|indienova/i;
+export const DOMESTIC_MEDIA = /游民|3DM|游研社|机核|游戏葡萄|触乐|篝火|游戏大观|GameLook|indienova|知乎|贴吧|小黑盒|百度热搜/i;
 export const BILI_OFFICIAL_HINT = /官方|工作室|游戏|Game|Studio|PlayStation|IGN|TapTap|米哈游|鹰角|库洛|叠纸|腾讯|网易|世嘉|卡普空|任天堂|索尼|微软/i;
 
 /* 国内游戏节点快车道：测试招募/预下载/定档这类新闻常常没有新视频，海外玩家却很买账。 */
@@ -84,6 +89,9 @@ export const MILESTONE_CONTEXT = /《|游戏|手游|端游|二游|新游|开服|
 
 /** 节点快车道的独立送审名额，不挤占 B 站/图文/YouTube 的配额。 */
 export const MILESTONE_QUOTA = 8;
+
+/** 国内「有趣」通道（主库 quirk 轴 ≥4 的图文）的独立送审名额，不让它们和海外大新闻抢总 Top 60。 */
+export const DOM_QUIRK_QUOTA = 14;
 
 /** 标题是不是「测试/预下载/定档」类节点新闻（且不是换皮/私服/攻略垃圾）。 */
 export function isMilestoneTitle(title: string): boolean {
@@ -117,8 +125,12 @@ export interface SocialCandidate {
   sourceName: string;
   /** 合并用的归一化标题，不落库 */
   mergeKey?: string;
-  /** 这组是「整活」词捞的，提示模型往 crossover/quirk 判 */
-  hint?: 'crossover' | 'quirk';
+  /** 这组是「整活/趣味」词捞的，提示模型往对应桶判 */
+  hint?: 'crossover' | 'quirk' | 'geek';
+  /** 主库选题雷达 quirk 轴 ≥4 的国内图文：走独立配额，不和海外大新闻抢总 Top 60 */
+  domQuirk?: boolean;
+  /** 从主库 B 站选题矿桥接来的视频：不走官方实机标题闸门 */
+  biliFromLibrary?: boolean;
   /** 国内媒体源（游民/3DM/游研社/机核等），用于二手回流判定 */
   domestic?: boolean;
   /** 库里已知的游戏名（媒体源才有），用于二手回流比对 */
@@ -373,7 +385,7 @@ function biliToCandidate(v: { bvid: string; title: string; url: string; author: 
 async function fetchBili(): Promise<{ list: SocialCandidate[]; stat: Record<string, number> }> {
   const cfg = socialConfig().bili;
   const list: SocialCandidate[] = [];
-  const stat: Record<string, number> = { popular: 0, search: 0, uid: 0, geek: 0 };
+  const stat: Record<string, number> = { popular: 0, search: 0, uid: 0, geek: 0, fun: 0 };
 
   // 1) 游戏区热门/排行榜扫雷：48 小时内 + 标题命中预告信号词
   const pop = await gamePopular({ pages: 3, limit: 60 });
@@ -411,6 +423,22 @@ async function fetchBili(): Promise<{ list: SocialCandidate[]; stat: Record<stri
       c.hint = 'crossover';
       list.push(c);
       stat.geek = (stat.geek ?? 0) + 1;
+    }
+  }
+
+  // 2c) 趣味支线（AI 做游戏 / 整活 / 离谱 / 自制）：给 quirk & geek 补国内视频供给
+  for (const kw of cfg.funKeywords ?? []) {
+    const hits = await searchHot(kw, { days: 2, limit: 12 });
+    for (const v of hits ?? []) {
+      if (!withinHours(v.publishedAt, SOCIAL_WINDOW_H)) continue;
+      // 这批词天然带「整活/自制/开发」等噪声词，命中趣味白名单时不按二创噪声处理
+      const funWhitelisted = /AI|GPT|整活|离谱|自制|魔改|模型|开发/i.test(v.title);
+      if (!funWhitelisted && BILI_NOISE.test(v.title)) continue;
+      if ((v.plays || 0) < (cfg.funMinPlays ?? 15000)) continue;
+      const c = biliToCandidate(v, `B站趣闻·${kw}`);
+      c.hint = /AI|GPT|模型|开发|技术/i.test(kw) ? 'geek' : 'quirk';
+      list.push(c);
+      stat.fun = (stat.fun ?? 0) + 1;
     }
   }
 
@@ -462,8 +490,8 @@ async function fetchGeek(): Promise<{ list: SocialCandidate[]; ok: string[]; fai
   return { list, ok, failed };
 }
 
-/** 复用现有媒体库：近 48 小时、带图、非 B 站来源的条目直接进候选。 */
-function fetchExistingMedia(): SocialCandidate[] {
+/** 复用现有媒体库：近 72 小时、带图、非 B 站来源的条目直接进候选。 */
+async function fetchExistingMedia(): Promise<SocialCandidate[]> {
   // 主库互通桥：不盲捞原文，优先拿主线已经筛过的高分图文（topic 细评 ≥65 或预筛 ≥70），
   // 荒诞/乐子/神人操作这类正是「图文趣闻」的主力供给。
   const rows = q<{
@@ -514,10 +542,103 @@ function fetchExistingMedia(): SocialCandidate[] {
     });
   }
 
+  const seen = new Set(out.map((c) => c.key));
+
+  // 国内「有趣」独立通道：主库选题雷达 quirk 轴 ≥4 的国内媒体图文，不再和海外大新闻抢总 Top 60；
+  // 每轮由 pickForScoring 的 DOM_QUIRK_QUOTA 单独保底，按 quirk 轴 + 新鲜度送审。
+  const quirkRows = q<{ url: string; title: string; image: string; summary: string | null; published_at: string | null; name: string; topic_score: number; quirk: number }>(
+    `SELECT i.url, i.title, i.image, i.summary, i.published_at, s.name,
+            sc.total AS topic_score,
+            (SELECT CAST(json_extract(j.value, '$.score') AS INTEGER) FROM json_each(sc.axes_json) j
+              WHERE json_extract(j.value, '$.key') = 'quirk' LIMIT 1) AS quirk
+       FROM items i JOIN sources s ON s.id = i.source_id
+       JOIN scores sc ON sc.item_id = i.id AND sc.radar = 'topic'
+      WHERE s.type != 'bili' AND s.region = 'cn'
+        AND i.image IS NOT NULL AND i.image != ''
+        AND substr(COALESCE(i.published_at, i.fetched_at), 1, 10) >= date('now', '-3 days')
+        AND sc.total >= 45
+        AND EXISTS (SELECT 1 FROM json_each(sc.axes_json) j
+                     WHERE json_extract(j.value, '$.key') = 'quirk' AND CAST(json_extract(j.value, '$.score') AS INTEGER) >= 4)
+      ORDER BY quirk DESC, COALESCE(i.published_at, i.fetched_at) DESC
+      LIMIT 120`,
+  );
+  for (const r of quirkRows) {
+    if (!DOMESTIC_MEDIA.test(r.name)) continue;
+    if (!r.url || !r.title) continue;
+    if (!withinHours(r.published_at, SOCIAL_WINDOW_H)) continue;
+    const key = `web:${urlKey(r.url)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key,
+      platform: 'web',
+      mediaType: 'image',
+      title: r.title,
+      url: r.url,
+      image: r.image,
+      gallery: [r.image],
+      altUrls: [],
+      publishedAt: r.published_at,
+      author: r.name,
+      plays: 0,
+      summary: (r.summary ?? '').slice(0, 240),
+      sourceName: r.name,
+      domestic: true,
+      priority: (r.quirk ?? 0) * 100 + (r.topic_score ?? 0),
+      domQuirk: true,
+    });
+  }
+
+  // B 站选题矿桥接：主库 type='bili'/'bili_rank' 的 UP 主选题没有图，按 bvid 现取封面；
+  // 只取近 72h、选题雷达 ≥60 分的，作为国内视频类趣闻/极客素材。
+  const biliRows = q<{ url: string; title: string; summary: string | null; published_at: string | null; author: string | null; heat_json: string | null; name: string; topic_score: number }>(
+    `SELECT i.url, i.title, i.summary, i.published_at, i.author, i.heat_json, s.name, sc.total AS topic_score
+       FROM items i JOIN sources s ON s.id = i.source_id
+       JOIN scores sc ON sc.item_id = i.id AND sc.radar = 'topic'
+      WHERE s.type IN ('bili', 'bili_rank')
+        AND substr(COALESCE(i.published_at, i.fetched_at), 1, 10) >= date('now', '-3 days')
+        AND sc.total >= 60
+      ORDER BY sc.total DESC
+      LIMIT 12`,
+  );
+  const bvids = biliRows.map((r) => /\/video\/(BV[0-9A-Za-z]{10})/.exec(r.url)?.[1] ?? '').filter(Boolean);
+  const pics = bvids.length ? await bvidPics(bvids) : {};
+  for (const r of biliRows) {
+    const bvid = /\/video\/(BV[0-9A-Za-z]{10})/.exec(r.url)?.[1] ?? '';
+    if (!bvid || !withinHours(r.published_at, SOCIAL_WINDOW_H)) continue;
+    const pic = pics[bvid];
+    if (!pic) continue;
+    const key = `bili:${bvid}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let plays = 0;
+    try {
+      plays = Number(JSON.parse(r.heat_json || '{}').plays) || 0;
+    } catch {
+      /* 热度字段坏了不影响主流程 */
+    }
+    out.push({
+      key,
+      platform: 'bilibili',
+      mediaType: 'video',
+      title: r.title,
+      url: `https://www.bilibili.com/video/${bvid}`,
+      image: pic,
+      gallery: [pic],
+      altUrls: [],
+      publishedAt: r.published_at,
+      author: r.author ?? '',
+      plays,
+      summary: (r.summary ?? '').slice(0, 240),
+      sourceName: `B站选题矿·${r.name}`,
+      priority: r.topic_score,
+      biliFromLibrary: true,
+    });
+  }
+
   // 节点快车道：近 72 小时、国内媒体、标题命中节点词就够，不要求主库分数。
   // 这类新闻往往没有新视频（只有海报/公告），但海外玩家对「能报名/能预下载/有日期」非常买账。
   const watch = socialConfig().milestoneWatchlist ?? [];
-  const seen = new Set(out.map((c) => c.key));
   const milestoneRows = q<{
     url: string;
     title: string;
@@ -722,7 +843,7 @@ export async function fetchAll(): Promise<SocialPrescreen> {
   const drop = (why: string) => (dropped[why] = (dropped[why] ?? 0) + 1);
 
   const [yt, bili, geek] = await Promise.all([fetchYouTube(), fetchBili(), fetchGeek()]);
-  const media = fetchExistingMedia();
+  const media = await fetchExistingMedia();
   const corpus = englishCorpus([...yt.list, ...geek.list].map((c) => c.title));
   EN_TITLES = [...yt.list, ...geek.list].map((c) => c.title).slice(0, 14);
   const all = [...yt.list, ...bili.list, ...geek.list, ...media];
@@ -746,7 +867,7 @@ export async function fetchAll(): Promise<SocialPrescreen> {
       drop('YouTube 标题不合格');
       continue;
     }
-    if (c.platform === 'bilibili' && !biliTitleGate(c.title).pass) {
+    if (c.platform === 'bilibili' && !c.biliFromLibrary && !biliTitleGate(c.title).pass) {
       drop('B 站二创/解说');
       continue;
     }
@@ -859,8 +980,11 @@ function promptFor(c: SocialCandidate): string {
     `发布：${hours} 小时前`,
     c.plays ? `播放量：${c.plays}` : '',
     `链接：${c.url}`,
-    c.hint ? `这批是「整活」词捞的，优先往 ${c.hint} 判。` : '',
-    c.domestic ? '来源是国内媒体，注意是不是二手回流。' : '',
+    c.hint ? `这批是「趣味」词捞的，优先往 ${c.hint === 'geek' ? 'geek（极客整活）' : c.hint === 'quirk' ? 'quirk（图文趣闻）' : 'crossover'} 判。` : '',
+    c.domestic
+      ? '来源是国内媒体：只有「转译海外已报新闻」才把 cn_exclusive 判 false，内容本身有趣就正常给高分，不要因为「非一手」压内容分。'
+      : '',
+    c.domQuirk ? '这条来自主库「有趣」高分通道，重点评它够不够好笑/反差/有传播力。' : '',
     EN_TITLES.length ? `近 48h 英文源标题（判断 cn_exclusive 用）：${EN_TITLES.join(' / ')}` : '',
   ]
     .filter(Boolean)
@@ -908,7 +1032,7 @@ async function scoreOne(c: SocialCandidate): Promise<number | null> {
   };
   // 纯 CG / 复刻合集 / 常规更新：视觉上限 2 分、总分封 60，避免霸屏
   // 测试/预下载节点本来就可能没有新视频（只有海报/公告），不按「纯 CG 播片」压分
-  const cgish = !c.milestone && !s.has_gameplay && (s.bucket === 'debate' || /collection|remaster|合集|复刻/i.test(c.title));
+  const cgish = !c.milestone && !c.domQuirk && !s.has_gameplay && (s.bucket === 'debate' || /collection|remaster|合集|复刻/i.test(c.title));
   if (cgish) {
     s.visual_hook = Math.min(s.visual_hook, 2);
     s.is_mainstream_aaa = s.is_mainstream_aaa || isMainstreamAaa(c);
@@ -942,11 +1066,16 @@ export function pickForScoring(list: SocialCandidate[], scored: Set<string>, lim
   const taken = new Set(milestones.map((c) => c.key));
   const rest = fresh.filter((c) => !taken.has(c.key));
 
-  const bili = rest.filter((c) => c.platform === 'bilibili').sort(byPlay);
-  const image = rest.filter((c) => (c.mediaType === 'image' || c.platform === 'web') && !c.milestone)
+  // 国内「有趣」独立通道：排在最前，先拿 DOM_QUIRK_QUOTA 个保底名额，不和海外大新闻抢总排序。
+  const domQuirk = rest
+    .filter((c) => c.domQuirk && c.mediaType === 'image')
+    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || ageHours(a.publishedAt) - ageHours(b.publishedAt));
+  const normalRest = rest.filter((c) => !c.domQuirk);
+  const bili = normalRest.filter((c) => c.platform === 'bilibili').sort(byPlay);
+  const image = normalRest.filter((c) => (c.mediaType === 'image' || c.platform === 'web') && !c.milestone)
     .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || ageHours(a.publishedAt) - ageHours(b.publishedAt));
   const ytPriority = /wholesome|devolver|gematsu/i;
-  const yt = rest.filter((c) => c.platform === 'youtube')
+  const yt = normalRest.filter((c) => c.platform === 'youtube')
     .sort((a, b) => {
       const pa = ytPriority.test(a.sourceName) ? 1 : 0;
       const pb = ytPriority.test(b.sourceName) ? 1 : 0;
@@ -957,10 +1086,13 @@ export function pickForScoring(list: SocialCandidate[], scored: Set<string>, lim
   // 配额必须按剩余名额缩放：原来写死 18/18/14，加上 8 条节点快车道后只剩 40 个位置，
   // B 站与图文各拿满 18 后 YouTube 只剩 4 席，云端 YouTube 出榜长期只有 2 条就是这么来的。
   const normal = Math.max(0, limit - picked.length);
-  // B 站保底始终优先（节点快车道不挤占 B 站）；剩下的名额在图文与 YouTube 之间按 18:14 分，
+  // 国内有趣保底 → B 站保底 → 剩下在图文与 YouTube 之间按 18:14 分；
   // 不再让图文先吃满 18 把 YouTube 挤到只剩 4 席。
-  const qb = Math.min(SCORE_QUOTA.bili, normal);
-  const remain = normal - qb;
+  // 国内有趣通道没货时，这部分名额让回正常配额（不能空占）
+  const qd = Math.min(DOM_QUIRK_QUOTA, domQuirk.length, normal);
+  const normalNoQuirk = normal - qd;
+  const qb = Math.min(SCORE_QUOTA.bili, normalNoQuirk);
+  const remain = normalNoQuirk - qb;
   const base = SCORE_QUOTA.image + SCORE_QUOTA.youtube;
   const qi = Math.floor((remain * SCORE_QUOTA.image) / base);
   const qy = remain - qi;
@@ -969,13 +1101,14 @@ export function pickForScoring(list: SocialCandidate[], scored: Set<string>, lim
     const room = Math.max(0, limit - picked.length);
     picked.push(...src.slice(0, Math.min(quota, room)));
   };
+  take(domQuirk, qd);
   take(bili, qb);
   take(image, qi);
   take(yt, qy);
 
   // 还有余量：按总量从大到小顺延
   if (picked.length < limit) {
-    const spill = [...bili.slice(qb), ...image.slice(qi), ...yt.slice(qy)].sort(byPlay);
+    const spill = [...domQuirk.slice(qd), ...bili.slice(qb), ...image.slice(qi), ...yt.slice(qy)].sort(byPlay);
     picked.push(...spill.slice(0, limit - picked.length));
   }
   return picked.slice(0, limit);
@@ -1139,7 +1272,7 @@ export async function runSocial(opts: { limit?: number; dry?: boolean; rescore?:
   log('social: 采集四路信源（YouTube / B站三层 / 泛极客 / 现有媒体库）…');
   const pre = await fetchAll();
   log(
-    `social: 候选 ${pre.list.length} 条；YouTube ${pre.stats.youtube.length} 个源 / B站 热门 ${pre.stats.bili.popular}·搜索 ${pre.stats.bili.search}·UID ${pre.stats.bili.uid} / 泛极客 ${pre.stats.geek.length} 个源 / 现库 ${pre.stats.media} 条`,
+    `social: 候选 ${pre.list.length} 条；YouTube ${pre.stats.youtube.length} 个源 / B站 热门 ${pre.stats.bili.popular}·搜索 ${pre.stats.bili.search}·UID ${pre.stats.bili.uid}·趣味 ${pre.stats.bili.fun ?? 0} / 泛极客 ${pre.stats.geek.length} 个源 / 现库 ${pre.stats.media} 条`,
   );
   for (const c of pre.list) upsertCandidate(c);
 

@@ -13,7 +13,7 @@ import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
 import { computeNewFlags, growthFromRising, isNewWithin, rankRising } from '../src/export.ts';
-import { BILI_SIGNAL, MILESTONE_QUOTA, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cleanGallery, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isMainstreamAaa, isMilestoneTitle, isOverseasEnglish, milestonePriorityOf, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, rowsToEntries, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
+import { BILI_SIGNAL, DOM_QUIRK_QUOTA, DOMESTIC_MEDIA, MILESTONE_QUOTA, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cleanGallery, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isMainstreamAaa, isMilestoneTitle, isOverseasEnglish, milestonePriorityOf, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, rowsToEntries, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
 import { readFileSync } from 'node:fs';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
@@ -725,6 +725,26 @@ console.log('\n[18] 推特素材：国内游戏节点快车道');
   ok('重算配额后图文 13 席', nImg === 13, String(nImg));
   const picked3 = pickForScoring(pool, new Set(), 30);
   ok('限额变小时配额跟着缩（仍凑满 30、YouTube > 0）', picked3.length === 30 && picked3.some((c) => c.platform === 'youtube'), String(picked3.length));
+
+  // 国内「有趣」独立通道：自带标记的图文有 14 个保底名额，不和海外大新闻抢总排序
+  const mkDomQuirk = (i) => ({
+    key: `dq:${i}`, platform: 'web', mediaType: 'image', title: `国内趣闻 ${i}`, url: `https://dom/${i}`,
+    image: 'https://x/q.jpg', gallery: ['https://x/q.jpg'], altUrls: [], publishedAt: new Date().toISOString(),
+    author: '游民星空', plays: 0, summary: '', sourceName: '游民星空', domestic: true, priority: 500 - i, domQuirk: true,
+  });
+  const pool2 = [...pool, ...Array.from({ length: 40 }, (_, i) => mkDomQuirk(i))];
+  const pickedDQ = pickForScoring(pool2, new Set(), 64);
+  const nDQ = pickedDQ.filter((c) => c.domQuirk).length;
+  ok('国内有趣通道拿到 14 个保底名额', nDQ === 14 && pickedDQ.length === 64, `${nDQ}/${pickedDQ.length}`);
+  const nonMs = pickedDQ.filter((c) => !c.milestone && !c.isMilestone);
+  ok('高优先级国内趣闻排在非节点条目最前', nonMs[0]?.key === 'dq:0', nonMs[0]?.key);
+  ok('国内有趣不挤掉 B 站保底', pickedDQ.filter((c) => c.platform === 'bilibili').length >= 18, String(pickedDQ.filter((c) => c.platform === 'bilibili').length));
+  ok('国内有趣通道无货时不空占名额（仍凑满 64）', pickForScoring(pool, new Set(), 64).filter((c) => c.platform === 'bilibili').length === 18);
+
+  ok('DOMESTIC_MEDIA 认得新国内源', DOMESTIC_MEDIA.test('知乎') && DOMESTIC_MEDIA.test('游戏大观') && DOMESTIC_MEDIA.test('触乐'));
+  const socialCfgRaw = JSON.parse(readFileSync(new URL('../config/social-sources.json', import.meta.url), 'utf8'));
+  ok('趣味关键词已配置（4-6 个，避开手搓类噪声词）', Array.isArray(socialCfgRaw.bili?.funKeywords) && socialCfgRaw.bili.funKeywords.length >= 4 && socialCfgRaw.bili.funKeywords.every((k) => typeof k === 'string'));
+  ok('趣味词含 AI 做游戏 / 整活游戏 / 离谱游戏', ['AI做游戏', '整活游戏', '离谱游戏'].every((k) => socialCfgRaw.bili.funKeywords.includes(k)));
 }
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
