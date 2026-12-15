@@ -707,6 +707,22 @@ console.log('\n[18] 推特素材：国内游戏节点快车道');
   ok('国内一手 62 分 → 走 60 分线入榜', rowsToEntries([srow({ score_json: cnScore(true) })], 48).length === 1);
   ok('白名单节点 62 分 → 走 60 分线入榜', rowsToEntries([srow({ title: '《异人之下》开启预下载，预约破 6000 万' })], 48).length === 1);
   ok('国内一手 59 分 → 60 分线仍然挡住', rowsToEntries([srow({ score_json: cnScore(true), total: 59 })], 48).length === 0);
+  // 来源闸门：海外网页即使模型写了 cn_exclusive=true 也不能吃一手加权/放宽
+  const foreign = rowsToEntries([srow({ platform: 'web', payload_json: JSON.stringify({ domestic: false }), score_json: cnScore(true) })], 48);
+  ok('海外网页声称国内一手 → 被来源闸门拦掉（62 分不出榜）', foreign.length === 0);
+  const bili = rowsToEntries([srow({ platform: 'bilibili', payload_json: JSON.stringify({ domestic: false }), score_json: cnScore(true) })], 48);
+  ok('B 站一手 62 分 → 入榜且 cn_exclusive=true', bili.length === 1 && bili[0].cn_exclusive === true);
+
+  // 配额按剩余名额重算：50 席、8 条节点后，B 站仍保底 18，YouTube 不再只剩 4 席
+  const picked2 = pickForScoring(pool, new Set(), 50);
+  const nBili = picked2.filter((c) => c.platform === 'bilibili').length;
+  const nYt = picked2.filter((c) => c.platform === 'youtube').length;
+  const nImg = picked2.filter((c) => !c.milestone && c.platform !== 'bilibili' && c.platform !== 'youtube').length;
+  ok('重算配额后 B 站仍 18 席', nBili === 18, String(nBili));
+  ok('重算配额后 YouTube 拿到 11 席（不再被图文挤成 4 席）', nYt === 11, String(nYt));
+  ok('重算配额后图文 13 席', nImg === 13, String(nImg));
+  const picked3 = pickForScoring(pool, new Set(), 30);
+  ok('限额变小时配额跟着缩（仍凑满 30、YouTube > 0）', picked3.length === 30 && picked3.some((c) => c.platform === 'youtube'), String(picked3.length));
 }
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail

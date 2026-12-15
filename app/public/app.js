@@ -1,6 +1,12 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// 外链只放行 http(s) 与站内相对路径：来源数据是外部的，esc() 只挡引号不挡 javascript: 协议
+function safeUrl(u) {
+  const v = String(u ?? '').trim();
+  if (/^https?:\/\//i.test(v) || v.startsWith('/') || v.startsWith('./')) return v;
+  return '';
+}
 
 const AXIS_LABEL = {
   quirk: '谈资',
@@ -133,6 +139,8 @@ function toast(msg) {
     t = document.createElement('div');
     t.id = 'toast';
     t.className = 'toast';
+    t.setAttribute('role', 'status');
+    t.setAttribute('aria-live', 'polite');
     document.body.appendChild(t);
   }
   t.textContent = msg;
@@ -224,6 +232,16 @@ async function api(path) {
   }
 }
 
+// 静态数据在同一个会话里不会变：缓存的是 Promise，切 Tab / 开抽屉不再重复拉 2MB 的存档与日报。
+const apiMemo = new Map();
+function apiCached(path) {
+  if (!apiMemo.has(path)) {
+    const p = api(path).catch((err) => { apiMemo.delete(path); throw err; });
+    apiMemo.set(path, p);
+  }
+  return apiMemo.get(path);
+}
+
 // 失败了就明说，别让人对着「载入中…」等下去；按钮原地重试，不刷新页面。
 function failBox(el, err, retry) {
   const msg = err && err.message ? err.message : String(err);
@@ -276,7 +294,7 @@ async function getGameFocus() {
   if (state.gfocus) return state.gfocus;
   try {
     const rows = state.static
-      ? await api(DATA('game-focus'))
+      ? await apiCached(DATA('game-focus'))
       : await api('/api/game-focus');
     if (Array.isArray(rows)) {
       state.gfocus = rows;
@@ -289,7 +307,7 @@ async function getGameFocus() {
 async function getMustKnow() {
   if (state.mustknow) return state.mustknow;
   try {
-    const rows = await api(DATA('mustknow'));
+    const rows = await apiCached(DATA('mustknow'));
     if (Array.isArray(rows) && rows.length) {
       state.mustknow = rows;
       return rows;
@@ -301,16 +319,16 @@ async function getMustKnow() {
 }
 
 async function getHot() {
-  return state.static ? api(DATA('hot')) : api('/api/hot');
+  return state.static ? apiCached(DATA('hot')) : api('/api/hot');
 }
 
 async function getDigests() {
-  return state.static ? api(DATA('digests')) : api('/api/digests');
+  return state.static ? apiCached(DATA('digests')) : api('/api/digests');
 }
 
 async function getDigest(date) {
   if (!state.static) return api(`/api/digest?date=${date}`);
-  const history = await api(DATA('digest-history'));
+  const history = await apiCached(DATA('digest-history'));
   return history.find((h) => h.date === date) ?? history[0] ?? { date, markdown: '' };
 }
 
@@ -629,7 +647,14 @@ function closeDrawer() {
   const d = $('#drawer');
   d.classList.remove('on', 'soc-mode');
   d.setAttribute('aria-hidden', 'true');
+  d.setAttribute('role', 'dialog');
+  d.setAttribute('aria-modal', 'true');
   document.body.classList.remove('drawer-open');
+  // 关闭后把焦点还给打开它的那张卡片，键盘用户不会掉回页面顶部
+  if (drawerFocusReturn && document.contains(drawerFocusReturn) && typeof drawerFocusReturn.focus === 'function') {
+    try { drawerFocusReturn.focus({ preventScroll: true }); } catch {}
+  }
+  drawerFocusReturn = null;
 }
 
 const MK_KEY = 'radar.mkOpen';
@@ -716,7 +741,7 @@ function gameFocusStrip(rows) {
 /** 涨幅榜：绝对值榜被 3A 占满，评价数涨幅才是「刚起来」的信号。 */
 async function getRising() {
   try {
-    if (state.static) return await api(DATA('rising'));
+    if (state.static) return await apiCached(DATA('rising'));
     return await api('/api/rising');
   } catch {
     return [];
@@ -904,8 +929,8 @@ async function renderBoard(radar) {
       .filter((e) => !state.wishOnly || hypeOf(e))
       .filter((e) => !state.biliOnly || biliOf(e))
       .filter((e) => !state.newOnly || newOf(e))
-      .filter((e) => !state.starOnly || flagGet('star', `game:${e.item_id}`))
-      .filter((e) => !flagGet('hide', `game:${e.item_id}`));
+      .filter((e) => !state.starOnly || flagGet('star', e.item_id))
+      .filter((e) => !flagGet('hide', e.item_id));
     const byStage = { upcoming: [], launch: [], surge: [] };
     for (const e of list) if (e.stage && byStage[e.stage]) byStage[e.stage].push(e);
     const counts = {
@@ -1077,7 +1102,7 @@ async function renderArchive() {
   const el = $('#view-archive');
   el.innerHTML = '<div class="empty">载入中…</div>';
   try {
-    const weeks = await api(DATA('archive-weekly'));
+    const weeks = await apiCached(DATA('archive-weekly'));
     if (!Array.isArray(weeks) || !weeks.length) {
       el.innerHTML = '<div class="empty">还没有可复盘的存档。云端每天跑一次后这里就会有数据。</div>';
       return;
@@ -1296,9 +1321,7 @@ async function loadSocial() {
   const hit = state.cache.get(key);
   if (hit) { state.socData = { win: state.socWin, entries: hit.entries || [] }; return state.socData; }
   try {
-    const r = await fetch(`data/social-${state.socWin}.json`, { cache: 'no-store' });
-    if (!r.ok) throw new Error(`HTTP ${r.status}：data/social-${state.socWin}.json`);
-    const j = await r.json();
+    const j = await apiCached(`data/social-${state.socWin}.json`);
     state.cache.set(key, j);
     state.socError = '';
     state.socData = { win: state.socWin, entries: j.entries || [] };
@@ -1363,7 +1386,7 @@ function socCard(e) {
       <span class="soc-src">${esc(socPlatformName(e.platform))} · ${esc(e.source || e.author || '')}</span>
       <div class="soc-fbtns">
         <button class="sbtn primary" type="button" data-soc="copy" data-mode="a" data-key="${esc(e.key)}">复制文案</button>
-        <a class="sbtn" href="${esc(e.url)}" target="_blank" rel="noreferrer">${e.mediaType === 'video' ? '原片' : '原文'}</a>
+        <a class="sbtn" href="${esc(safeUrl(e.url))}" target="_blank" rel="noreferrer">${e.mediaType === 'video' ? '原片' : '原文'}</a>
         <button class="sbtn round${done ? ' on' : ''}" type="button" data-soc="done" data-key="${esc(e.key)}" title="标记已处理">✓</button>
       </div>
     </div>
@@ -1399,7 +1422,7 @@ function socDrawerHtml(e) {
     <div class="soc-dw-hero">
       ${g[0] ? `<img id="socHero" src="${esc(g[0])}" alt="" referrerpolicy="no-referrer" />` : '<div class="soc-noimg">无图</div>'}
       ${e.has_gameplay ? '<span class="soc-kind gp">▶ 实机</span>' : e.mediaType === 'video' ? '<span class="soc-kind tr">▶ 预告</span>' : ''}
-      ${g[0] ? `<a class="soc-dw-zoom" id="socZoom" href="${esc(g[0])}" target="_blank" rel="noreferrer">查看原图 ↗</a>` : ''}
+      ${g[0] ? `<a class="soc-dw-zoom" id="socZoom" href="${esc(safeUrl(g[0]))}" target="_blank" rel="noreferrer">查看原图 ↗</a>` : ''}
     </div>
     <div class="soc-dw-in">
       <div class="soc-dw-meta">
@@ -1430,11 +1453,11 @@ function openSocDrawer(key) {
     ? `<a class="soc-dw-link" href="https://search.bilibili.com/all?keyword=${encodeURIComponent(gameName + ' 实机')}" target="_blank" rel="noreferrer">去 B 站找实机 ↗</a>`
     : '';
   const alts = (e.alt_urls || []).filter((a) => a.platform !== e.platform)
-    .map((a) => `<a class="soc-dw-link" href="${esc(a.url)}" target="_blank" rel="noreferrer">${esc(socPlatformName(a.platform))} 原片 ↗</a>`).join('');
+    .map((a) => `<a class="soc-dw-link" href="${esc(safeUrl(a.url))}" target="_blank" rel="noreferrer">${esc(socPlatformName(a.platform))} 原片 ↗</a>`).join('');
   $('#dscroll').innerHTML = socDrawerHtml(e);
   $('#dfoot').innerHTML = `<div class="soc-dw-foot">
     <div class="soc-dw-foot-l">
-      <a class="soc-dw-link" href="${esc(e.url)}" target="_blank" rel="noreferrer">${e.mediaType === 'video' ? '打开原片' : '打开原文'} ↗</a>
+      <a class="soc-dw-link" href="${esc(safeUrl(e.url))}" target="_blank" rel="noreferrer">${e.mediaType === 'video' ? '打开原片' : '打开原文'} ↗</a>
       ${biliSearch}${alts}
     </div>
     <div class="soc-dw-foot-r">
@@ -1446,13 +1469,17 @@ function openSocDrawer(key) {
   showDrawer();
 }
 
+let drawerFocusReturn = null;
 function showDrawer() {
+  if (document.activeElement && document.activeElement !== document.body) drawerFocusReturn = document.activeElement;
   $('#dfoot').style.display = $('#dfoot').innerHTML.trim() ? '' : 'none';
   $('#dscroll').scrollTop = 0;
   $('#mask').classList.add('on');
   const d = $('#drawer');
   d.classList.add('on');
   d.setAttribute('aria-hidden', 'false');
+  d.setAttribute('role', 'dialog');
+  d.setAttribute('aria-modal', 'true');
   document.body.classList.add('drawer-open');
   $('#dclose').focus({ preventScroll: true });
 }
@@ -1583,11 +1610,11 @@ function restoreQ(radar, caret) {
   const p = Math.max(0, Math.min(caret ?? inp.value.length, inp.value.length));
   try { inp.setSelectionRange(p, p); } catch {}
 }
-document.addEventListener('input', (e) => {
-  const box = e.target.closest && e.target.closest('[data-q]');
-  if (!box) return;
+// 中文输入法：拼音还没上屏时 input 事件带 isComposing，这时重绘会把候选框/光标打断，
+// 所以合成期间只记值不重绘，compositionend 后再过滤一次。
+let qComposing = false;
+function applyQ(box, caret) {
   const radar = box.dataset.q;
-  const caret = box.selectionStart ?? box.value.length;
   if (radar === 'social') state.socQ = box.value;
   else state.q = box.value;
   clearTimeout(qTimer);
@@ -1596,6 +1623,21 @@ document.addEventListener('input', (e) => {
     restoreQ(radar, caret);
     refreshStarCount();
   }, 180);
+}
+document.addEventListener('compositionstart', (e) => {
+  if (e.target.closest && e.target.closest('[data-q]')) qComposing = true;
+});
+document.addEventListener('compositionend', (e) => {
+  const box = e.target.closest && e.target.closest('[data-q]');
+  if (!box) return;
+  qComposing = false;
+  applyQ(box, box.selectionStart ?? box.value.length);
+});
+document.addEventListener('input', (e) => {
+  const box = e.target.closest && e.target.closest('[data-q]');
+  if (!box) return;
+  if (e.isComposing || qComposing) return;
+  applyQ(box, box.selectionStart ?? box.value.length);
 });
 
 
@@ -1612,8 +1654,8 @@ document.addEventListener('change', (e) => {
 document.addEventListener('click', async (e) => {
   const t = e.target.closest && e.target.closest('[data-soc]');
   if (!t || t.tagName === 'INPUT') return;
-  // 卡片里的「原片」是 <a>：让它按默认行为开新窗口，别被卡片的 open 抢走
-  if (t.tagName === 'A' && t.getAttribute('href')) return;
+  // 卡片里的「原片/原文」是 <a>：点它按默认行为开新窗口，别被卡片的 open 抢走
+  if (e.target.closest('a[href]')) return;
   const act = t.dataset.soc;
   const key = t.dataset.key;
   if (act === 'bucket') {
@@ -1758,6 +1800,18 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#drawer').classList.contains('on')) {
     closeDrawer();
     return;
+  }
+  // 抽屉打开时 Tab 只在抽屉内循环（简单的焦点圈，键盘用户不会 Tab 到被遮罩盖住的页面里）
+  if (e.key === 'Tab' && $('#drawer').classList.contains('on')) {
+    const focusables = [...$('#drawer').querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => el.offsetParent !== null);
+    if (focusables.length) {
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !$('#drawer').contains(active))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (active === last || !$('#drawer').contains(active))) { e.preventDefault(); first.focus(); }
+    }
   }
   if (e.target.matches('input, select, textarea')) return;
   const map = { 1: 'topic', 2: 'game', 3: 'archive', 4: 'sources' };

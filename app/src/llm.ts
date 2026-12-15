@@ -70,12 +70,17 @@ export interface ChatOpts {
 export async function chat(user: string, opts: ChatOpts = {}): Promise<string> {
   const cfg = llmConfig();
   if (!cfg.apiKey) throw new Error('未配置 LLM_API_KEY，见 app/.env');
-  if (stats.calls >= cfg.maxCallsPerRun) {
-    throw new BudgetExceeded(`本次运行已达调用上限 ${cfg.maxCallsPerRun} 次`);
-  }
 
   await acquire(cfg);
+  // 预算检查必须在拿到并发槽之后做：以前在 acquire 之前检查，排队期间别处已经用掉的额度看不见，
+  // 重试也会再多打一次请求。现在每次真正发出请求前都再检查一遍。
+  const assertBudget = () => {
+    if (stats.calls >= cfg.maxCallsPerRun) {
+      throw new BudgetExceeded(`本次运行已达调用上限 ${cfg.maxCallsPerRun} 次`);
+    }
+  };
   try {
+    assertBudget();
     const messages = [];
     if (opts.system) messages.push({ role: 'system', content: opts.system });
     messages.push({ role: 'user', content: user });
@@ -90,6 +95,7 @@ export async function chat(user: string, opts: ChatOpts = {}): Promise<string> {
     if (opts.maxTokens) body.max_tokens = opts.maxTokens;
 
     for (let attempt = 0; ; attempt++) {
+      assertBudget();
       stats.calls++;
       const res = await postJson(
         `${cfg.baseUrl}/chat/completions`,

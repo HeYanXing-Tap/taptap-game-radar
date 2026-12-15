@@ -6,7 +6,7 @@ import { board } from './pipeline.ts';
 import { buildFreshPicks, buildPools, normName } from './pools.ts';
 import type { FreshSteam, PooledEntry, Pools } from './pools.ts';
 import { appDetails, type HypeHit } from './steam.ts';
-import { rising } from './snapshots.ts';
+import { growthMap, rising } from './snapshots.ts';
 import { fillMissingCovers } from './covers.ts';
 import { thresholdFor } from './score.ts';
 import { computeHeat } from './cluster.ts';
@@ -73,39 +73,31 @@ export function buildGameFocus(limit = 4, hype?: Map<string, HypeHit>, opts: { w
   const all = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true });
   const pools = buildPools(all, { growth: growthMap(), hype }, watchAppids());
   markNewPools(pools.all, { write: opts.write });
-  const picked = [...pools.upcoming, ...pools.launch, ...pools.surge].slice(0, limit);
+  // 今日焦点曾经永远等于「抢跑池前 4」——三池拼起来取前 4，而抢跑池排在最前面。
+  // 改成按天轮转的三池轮流取：每天换一个池打头，各池内部仍按分排，非空的池都能被看到。
+  const groups = [pools.upcoming, pools.launch, pools.surge].filter((g) => g.length > 0);
+  const dayNo = Math.floor(Date.now() / 86_400_000);
+  const picked = [];
+  const used = new Set<number>();
+  for (let round = 0; picked.length < limit && groups.length; round++) {
+    let added = false;
+    for (let k = 0; k < groups.length; k++) {
+      const g = groups[(k + dayNo) % groups.length];
+      const e = g[round];
+      if (e && !used.has(e.item_id)) {
+        used.add(e.item_id);
+        picked.push(e);
+        added = true;
+        if (picked.length >= limit) break;
+      }
+    }
+    if (!added) break;
+  }
   return picked.map((e) => ({ ...e, why: e.pool_why, total: e.stage_score ?? e.total, pass: true }));
 }
 
-/**
- * 把 `rising()` 的增量比（0.2 = 涨 20%）转成倍数（1.2 = 涨 20%）。
- *
- * 这里曾经直接存 ratio，而 `pools.ts` 按倍数口径写的是 `g >= 1.15` / `(g - 1) * 100%`，
- * 结果游戏要涨 115% 才够得着黑马池——线上涨速条件因此长期是死的。转换只在这一处做。
- */
-export function growthFromRising(rows: Array<{ appid: number; ratio: number }>): Map<number, number> {
-  const map = new Map<number, number>();
-  for (const r of rows) {
-    const id = Number(r.appid);
-    if (!id || !Number.isFinite(r.ratio)) continue;
-    map.set(id, 1 + Number(r.ratio));
-  }
-  return map;
-}
-
-/** 评价数增幅（appid → 倍数，1.2 = 涨 20%）。优先 7 天；快照不够 7 天时退到 3 天，避免冷启动期涨速全空。 */
-export function growthMap(): Map<number, number> {
-  const map = growthFromRising(rising({ days: 7, minReviews: 1, limit: 5000 }));
-  // 3 天口径只补 7 天没算出来的：跨度至少 2 天，否则「隔一天涨了 20%」会被当成周涨速放大。
-  for (const r of rising({ days: 3, minReviews: 1, limit: 5000 })) {
-    const id = Number(r.appid);
-    if (!id || map.has(id) || !Number.isFinite(r.ratio)) continue;
-    const span = (Date.parse(r.dayTo) - Date.parse(r.dayFrom)) / 86_400_000;
-    if (span < 2) continue;
-    map.set(id, 1 + Number(r.ratio));
-  }
-  return map;
-}
+// 涨速助手统一放在 snapshots.ts（pipeline 细评也要用，避免 export ↔ pipeline 循环依赖）。
+export { growthFromRising, growthMap } from './snapshots.ts';
 
 export interface RisingOut {
   appid: number;
@@ -475,8 +467,11 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
   // 「今日必知」= 真有多家在说，而且至少有两家游戏垂类媒体在说。
   // 一道闸门（≥1 家）不够：游民星空/3DM 会转发娱乐社会新闻，一条皮草抵制也能凑 1 家；
   // 两道（≥2 家）才说明游戏圈内部真的在传，而不是热搜顺带被抄了一条。
+  // 「今日必知」必须是今天还在被说的：computeHeat 的窗口有 7 天，
+  // 只按 sources 排会把 5 天前的旧事件一直顶在必知里。这里加 36 小时新鲜度（按事件最后一条的发布时间）。
+  const mustKnowCutoff = Date.now() - 36 * 3_600_000;
   const mustKnow = allHeat
-    .filter((e) => e.sources >= 3 && e.media >= 2)
+    .filter((e) => e.sources >= 3 && e.media >= 2 && (!e.last_at || Date.parse(e.last_at) >= mustKnowCutoff))
     .sort((a, b) => b.sources - a.sources || b.heat - a.heat)
     .slice(0, 8);
   write('mustknow.json', mustKnow);
@@ -590,6 +585,21 @@ export function prune(days = 45): {
     missCutoff
   );
   const aliasAfter = q<{ n: number }>('SELECT COUNT(*) AS n FROM alias_cache')[0]?.n ?? 0;
+
+  // 推特素材与「今日新增」标记同样会无限增长：社交条目保留 7 天、池子首见图保留 90 天。
+  // 以前 prune 不碰这两张表，136 条 social 和 pool_seen 会永远留在库里并随备份传播。
+  try {
+    const socialCutoff = new Date(now - 7 * 86_400_000).toISOString();
+    exec('DELETE FROM social_items WHERE COALESCE(published_at, fetched_at) < ?', socialCutoff);
+  } catch {
+    /* 老库可能还没有 social_items 表 */
+  }
+  try {
+    const poolCutoff = new Date(now - 90 * 86_400_000).toISOString();
+    exec('DELETE FROM pool_seen WHERE first_at < ?', poolCutoff);
+  } catch {
+    /* pool_seen 是后加的表 */
+  }
 
   const after = q<{ n: number }>('SELECT COUNT(*) AS n FROM items')[0]?.n ?? 0;
   const events = q<{ n: number }>('SELECT COUNT(*) AS n FROM events')[0]?.n ?? 0;

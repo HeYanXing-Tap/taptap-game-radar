@@ -24,12 +24,14 @@ export interface SnapshotRow {
   name: string | null;
 }
 
-/** 本地日历日。快照按「编辑部所在时区的一天」切，而不是 UTC 日。 */
+/**
+ * 编辑部日历日（Asia/Shanghai）。快照按「编辑部所在时区的一天」切，而不是 UTC 日。
+ * 不能用 getDate()：它跟随运行机器的系统时区；本地是 GMT+8、GitHub Actions 是 UTC，
+ * 同一个 UTC 时刻两边会算出不同的日期，云端补出来的快照和本地的对不上。
+ * 中国无夏令时，直接按 UTC+8 平移即可。
+ */
 export function localDay(d: Date = new Date()): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return new Date(d.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
 }
 
 /** 纯日历日加减（按 UTC 算，避开夏令时把某天算成 23/25 小时）。 */
@@ -446,3 +448,34 @@ export function rising(
 
 // 模块首次使用时建表；后续调用靠 ready 短路。
 ensureSnapshots();
+
+
+/**
+ * 把 `rising()` 的增量比（0.2 = 涨 20%）转成倍数（1.2 = 涨 20%）。
+ *
+ * 这里曾经直接存 ratio，而 `pools.ts` 按倍数口径写的是 `g >= 1.15` / `(g - 1) * 100%`，
+ * 结果游戏要涨 115% 才够得着黑马池——线上涨速条件因此长期是死的。转换只在这一处做。
+ */
+export function growthFromRising(rows: Array<{ appid: number; ratio: number }>): Map<number, number> {
+  const map = new Map<number, number>();
+  for (const r of rows) {
+    const id = Number(r.appid);
+    if (!id || !Number.isFinite(r.ratio)) continue;
+    map.set(id, 1 + Number(r.ratio));
+  }
+  return map;
+}
+
+/** 评价数增幅（appid → 倍数，1.2 = 涨 20%）。优先 7 天；快照不够 7 天时退到 3 天，避免冷启动期涨速全空。 */
+export function growthMap(): Map<number, number> {
+  const map = growthFromRising(rising({ days: 7, minReviews: 1, limit: 5000 }));
+  // 3 天口径只补 7 天没算出来的：跨度至少 2 天，否则「隔一天涨了 20%」会被当成周涨速放大。
+  for (const r of rising({ days: 3, minReviews: 1, limit: 5000 })) {
+    const id = Number(r.appid);
+    if (!id || map.has(id) || !Number.isFinite(r.ratio)) continue;
+    const span = (Date.parse(r.dayTo) - Date.parse(r.dayFrom)) / 86_400_000;
+    if (span < 2) continue;
+    map.set(id, 1 + Number(r.ratio));
+  }
+  return map;
+}

@@ -437,5 +437,9 @@ export async function collect(force = false, only?: string, ignoreInterval = fal
       log(`✗ ${src.name}: ${msg}`);
     }
   }
+  // 失败源一行汇总：Actions 日志里几百行，失败源散落在 ✓ 之间很容易漏看
+  if (result.errors.length) {
+    log(`采集失败汇总：${result.failed}/${result.sources} 个源失败 → ${result.errors.map((x) => x.id).join('、')}`);
+  }
   return result;
 }

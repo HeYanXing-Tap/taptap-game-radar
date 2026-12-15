@@ -878,6 +878,13 @@ async function scoreOne(c: SocialCandidate): Promise<number | null> {
   let raw = await chatJson<SocialScore>(promptFor(c), opts(1200, 0.4));
   if (!raw) raw = await chatJson<SocialScore>(promptFor(c), opts(3000, 0.3));
   if (!raw) return null;
+  // 四维必须都给出数字：缺维度不能静默当 0（以前 `Number(x) || 0` 会把缺项算成 0 分，
+  // 于是一条模型漏写某维的好素材会被判死），任一维缺失就放弃本条，下轮重打。
+  const axisRaw = [raw.visual_hook, raw.punchiness, raw.shareability, raw.taptap_fit];
+  if (axisRaw.some((v) => v === null || v === undefined || v === '' || !Number.isFinite(Number(v)))) {
+    return null;
+  }
+  const axis = (v: unknown, max: number) => Math.max(0, Math.min(max, Math.round(Number(v))));
   const bucket = normalizeBucket(raw.bucket);
   const overseas = isOverseasEnglish(c);
   const s: SocialScore = {
@@ -889,10 +896,10 @@ async function scoreOne(c: SocialCandidate): Promise<number | null> {
     cn_exclusive: overseas ? false : typeof raw.cn_exclusive === 'boolean' ? raw.cn_exclusive : c.cnExclusive ?? false,
     is_mainstream_aaa: Boolean(raw.is_mainstream_aaa) || isMainstreamAaa(c),
     reply_note: String(raw.reply_note ?? '').slice(0, 80),
-    visual_hook: Number(raw.visual_hook) || 0,
-    punchiness: Number(raw.punchiness) || 0,
-    shareability: Number(raw.shareability) || 0,
-    taptap_fit: Number(raw.taptap_fit) || 0,
+    visual_hook: axis(raw.visual_hook, 30),
+    punchiness: axis(raw.punchiness, 25),
+    shareability: axis(raw.shareability, 25),
+    taptap_fit: axis(raw.taptap_fit, 20),
     why: String(raw.why ?? '').slice(0, 80),
     cn_hook: String(raw.cn_hook ?? '').replace(/[*`]/g, '').slice(0, 60),
     tweet_hook: String(raw.tweet_hook ?? '').slice(0, 280),
@@ -947,18 +954,28 @@ export function pickForScoring(list: SocialCandidate[], scored: Set<string>, lim
       return byPlay(a, b);
     });
 
+  // 配额必须按剩余名额缩放：原来写死 18/18/14，加上 8 条节点快车道后只剩 40 个位置，
+  // B 站与图文各拿满 18 后 YouTube 只剩 4 席，云端 YouTube 出榜长期只有 2 条就是这么来的。
+  const normal = Math.max(0, limit - picked.length);
+  // B 站保底始终优先（节点快车道不挤占 B 站）；剩下的名额在图文与 YouTube 之间按 18:14 分，
+  // 不再让图文先吃满 18 把 YouTube 挤到只剩 4 席。
+  const qb = Math.min(SCORE_QUOTA.bili, normal);
+  const remain = normal - qb;
+  const base = SCORE_QUOTA.image + SCORE_QUOTA.youtube;
+  const qi = Math.floor((remain * SCORE_QUOTA.image) / base);
+  const qy = remain - qi;
+
   const take = (src: SocialCandidate[], quota: number) => {
     const room = Math.max(0, limit - picked.length);
     picked.push(...src.slice(0, Math.min(quota, room)));
   };
-  take(bili, SCORE_QUOTA.bili);
-  take(image, SCORE_QUOTA.image);
-  take(yt, SCORE_QUOTA.youtube);
+  take(bili, qb);
+  take(image, qi);
+  take(yt, qy);
 
   // 还有余量：按总量从大到小顺延
   if (picked.length < limit) {
-    const spill = [...bili.slice(SCORE_QUOTA.bili), ...image.slice(SCORE_QUOTA.image), ...yt.slice(SCORE_QUOTA.youtube)]
-      .sort(byPlay);
+    const spill = [...bili.slice(qb), ...image.slice(qi), ...yt.slice(qy)].sort(byPlay);
     picked.push(...spill.slice(0, limit - picked.length));
   }
   return picked.slice(0, limit);
@@ -997,10 +1014,13 @@ export function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.no
     if (hrs > maxHours || hrs > SOCIAL_WINDOW_H) continue;
     const s = JSON.parse(r.score_json) as SocialScore;
     if (isFakeOfficial(s)) continue;
-    // 稀缺题材单独放宽到 60 分：国内一手、或白名单新游节点（仍要过 60，防低质水稿）
-    const scarce = Boolean(s.cn_exclusive) || isMilestoneTitle(r.title);
-    if (r.total < Math.min(minTotal, scarce ? 60 : minTotal)) continue;
     const payload = JSON.parse(r.payload_json) as SocialCandidate;
+    // 国内一手只给 B 站或国内媒体：同一个判定量用到底（门槛放宽、72h 衰减 0.65、×1.1 加权、导出字段），
+    // 以前后面几处直接用模型给的 s.cn_exclusive，未过来源闸门的条目也会享受加权。
+    const cnExcl = Boolean(s.cn_exclusive) && (r.platform === 'bilibili' || Boolean(payload.domestic));
+    // 稀缺题材单独放宽到 60 分：国内一手、或白名单新游节点（仍要过 60，防低质水稿）
+    const scarce = cnExcl || isMilestoneTitle(r.title);
+    if (r.total < Math.min(minTotal, scarce ? 60 : minTotal)) continue;
     const altUrls = JSON.parse(r.alt_json || '[]') as Array<{ platform: string; url: string }>;
     const gallery = cleanGallery(JSON.parse(r.gallery_json || '[]') as string[]);
     // 只有正文里的站点头图、没有真图的老数据，不要再上黑卡
@@ -1018,11 +1038,11 @@ export function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.no
       has_gameplay: s.has_gameplay,
       is_official_video: s.is_official_video,
       asia_edge: s.asia_edge,
-      cn_exclusive: Boolean(s.cn_exclusive) && (r.platform === 'bilibili' || Boolean(payload.domestic)),
+      cn_exclusive: cnExcl,
       is_mainstream_aaa: Boolean(s.is_mainstream_aaa),
       reply_note: s.reply_note ?? '',
       total: r.total,
-      decayed: Math.round(r.total * decayForEntry(hrs, Boolean(s.cn_exclusive)) * (s.cn_exclusive ? 1.1 : 1) * (s.is_mainstream_aaa ? 0.75 : 1) * 10) / 10,
+      decayed: Math.round(r.total * decayForEntry(hrs, cnExcl) * (cnExcl ? 1.1 : 1) * (s.is_mainstream_aaa ? 0.75 : 1) * 10) / 10,
       hours_ago: Math.round(hrs),
       cn_hook: s.cn_hook,
       tweet_hook: s.tweet_hook,

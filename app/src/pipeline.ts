@@ -8,6 +8,7 @@ import { factsLine, hypeRank, hypeSegments, lookupGame } from './steam.ts';
 import { biliHeatFor, biliLine } from './heat.ts';
 import type { Radar } from './types.ts';
 import { loadSourceFile } from './sources.ts';
+import { growthMap } from './snapshots.ts';
 
 interface PendingItem {
   id: number;
@@ -42,6 +43,16 @@ export interface ScoreRunOpts {
  * 打分队列。默认只打「还没有该雷达分数」的条目，可反复跑。
  * 注意：选题雷达和作品雷达各自独立消化队列——同一条内容可能两边都值得。
  */
+function parseHeatJson(raw: string | null | undefined): Record<string, number> | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, number>) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function scorePending(
   opts: ScoreRunOpts & { ids?: number[] }
 ): Promise<{ scored: number; failed: number; skipped: number }> {
@@ -131,6 +142,8 @@ export async function scorePending(
   let cursor = 0;
   let stop = false;
   const workers = Math.max(1, Math.min(8, llmConfig().concurrency * 2));
+  // 涨速（倍数）整轮只算一次；细评证据分第 5 项「涨速」以前从来没被赋值，恒为 0。
+  const growth = opts.radar === 'game' ? growthMap() : new Map<number, number>();
 
   const one = async (row: PendingItem & { sid: number; src_id: string }): Promise<void> => {
     // 发现层的条目标题就是游戏名（《正午之影》四个字），别拿新闻标题的长度标准去卡它
@@ -152,6 +165,7 @@ export async function scorePending(
       // 重点游戏雷达：先查 Steam 事实（发售日/上线天数/评价数）再打分。
       // 模型看不到时间，不喂这个它就分不清「首曝」和「两年前的游戏上了个新平台」。
       let facts: string | null = null;
+      let gameAppid: number | null = null;
       if (opts.radar === 'game' && row.game_name) {
         const parts: string[] = [];
         // Steam：这游戏上线多久了、有多少人在评（判断时间窗）
@@ -185,6 +199,7 @@ export async function scorePending(
               const alt = await lookupGame(row.game_alt, { context: ctx, appid: urlAppid });
               if (alt.appid) f = alt;
             }
+            if (f.appid) gameAppid = Number(f.appid);
             parts.push(factsLine(f));
             // Steam 官方榜单（愿望单 / 热门即将推出）前 100 名：
             // 国内没人拍、但全球一堆人等着它，这是比「B 站有没有视频」更硬的指标。
@@ -256,7 +271,7 @@ export async function scorePending(
           tier: row.tier,
           role: row.role,
           publishedAt: row.published_at,
-          heat: row.heat_json ? (JSON.parse(row.heat_json) as Record<string, number>) : null,
+          heat: parseHeatJson(row.heat_json),
         },
         opts.radar
       );
@@ -268,7 +283,9 @@ export async function scorePending(
       // 体量/口碑/国内热度/媒体在说/涨速，都是能数出来的东西（见 src/evidence.ts）。
       if (opts.radar === 'game') {
         const ev = parseEvidence(s.facts ?? facts ?? null);
-        if (!ev.reviews) ev.reviews = 0;
+        // 不要拿 0 冒充「没查到评价」：parseEvidence 缺数据返回 undefined，evidenceScore 会按可得项重算权重；
+        // 硬塞 0 等于把「体量」一栏判死刑，还会让「0 评价」和「没查到」混为一谈。
+        if (gameAppid && growth.has(gameAppid)) ev.growth = growth.get(gameAppid) ?? null;
         const srcN = q<{ n: number }>(
           `SELECT COUNT(DISTINCT i2.source_id) AS n FROM items i2
             WHERE i2.event_id = (SELECT event_id FROM items WHERE id = ?)`,

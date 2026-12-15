@@ -407,7 +407,7 @@ export function buildWeeklyArchive(asOf = Date.now()): Week[] {
     const gameRows = board('game', { days, limit: 400, onlyPassing: false, asOf: endTs });
     const growth = new Map<number, number>();
     for (const r of rising({ days: 7, minReviews: 1, limit: 2000, asOfDay: localDay(endTs) })) {
-      if (r.appid && Number.isFinite(r.ratio)) growth.set(Number(r.appid), Number(r.ratio));
+      if (r.appid && Number.isFinite(r.ratio)) growth.set(Number(r.appid), 1 + Number(r.ratio));
     }
     const pools = buildPools(gameRows, { growth }, watch);
 

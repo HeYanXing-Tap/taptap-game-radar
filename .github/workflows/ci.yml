@@ -6,6 +6,9 @@ name: ci
 on:
   pull_request:
     branches: [main]
+  # 平时是直接推 main 的，push 也必须跑同一套离线自检，不然只有 PR 才有门禁。
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

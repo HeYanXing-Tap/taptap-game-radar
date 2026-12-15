@@ -118,17 +118,15 @@ export function diversify<T extends { games?: string[]; game_key?: string | null
     );
     const maxOf = (m: Map<string, number>) => (names.length ? Math.max(...names.map((n) => m.get(n) ?? 0)) : 0);
     if (names.length && maxOf(all) >= MAX_ALL) continue;
+    // 顺延（deferred）的条目最终也会输出，必须计入 MAX_ALL；
+    // 以前先判断再计数，顺延的条目完全不计入整榜上限，同一款游戏可以超过 5 条。
+    if (names.length) for (const n of names) all.set(n, (all.get(n) ?? 0) + 1);
     const inTop = head.length < topN;
     if (names.length && inTop && maxOf(top) >= MAX_TOP) {
       deferred.push(e);
       continue;
     }
-    if (names.length) {
-      for (const n of names) {
-        all.set(n, (all.get(n) ?? 0) + 1);
-        if (inTop) top.set(n, (top.get(n) ?? 0) + 1);
-      }
-    }
+    if (names.length && inTop) for (const n of names) top.set(n, (top.get(n) ?? 0) + 1);
     head.push(e);
   }
   return [...head, ...deferred];

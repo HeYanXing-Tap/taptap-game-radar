@@ -369,6 +369,55 @@ const FRESH_REMAKE = /(重制版|重制|复刻|高清版|Remake|Remaster)/i;
 const FRESH_POSITIVE =
   /(新作|新游|首曝|定档|试玩|Demo|2026年发售|2027|2028|公布|公开|Roguelike|魂类|独立游戏)/i;
 
+const CJK_NAME_RE = /[\u3400-\u9fff]/;
+
+function romanToInt(s: string): number {
+  const map: Record<string, number> = { I: 1, V: 5, X: 10 };
+  let total = 0;
+  for (let i = 0; i < s.length; i++) {
+    const cur = map[s[i]] ?? 0;
+    const next = map[s[i + 1]] ?? 0;
+    total += cur < next ? -cur : cur;
+  }
+  return total;
+}
+
+/** 名字里的数字指纹：阿拉伯数字与独立罗马数字换算后取并集（「装甲核心6」与「Armored Core VI」都是 6）。 */
+function nameDigits(s: string): string {
+  const ar = [...s.matchAll(/\d+/g)].map((m) => String(Number(m[0])));
+  const ro = [...s.matchAll(/\b([IVX]{1,5})\b/g)]
+    .map((m) => romanToInt(m[1]))
+    .filter((n) => n > 0)
+    .map(String);
+  return [...new Set([...ar, ...ro])].sort().join(',');
+}
+
+/**
+ * 把同一款作品的中英文别名合并成一个名字；不同游戏（如「神界」与「博德之门3」）仍保持多项，
+ * 交给调用方按「多款对比」淘汰。判据：一项含 CJK、另一项纯拉丁，且数字指纹一致
+ * （都没有数字也视为一致，如「星球大战：旧共和国武士」/「Star Wars: Knights of the Old Republic」）。
+ */
+export function aliasGameNames(names: string[]): string[] {
+  const uniq: string[] = [];
+  const seen = new Set<string>();
+  for (const n of names) {
+    const k = normName({ game_key: n } as BoardEntry);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    uniq.push(n);
+  }
+  for (let i = 0; i < uniq.length; i++) {
+    for (let j = i + 1; j < uniq.length; j++) {
+      const a = uniq[i];
+      const b = uniq[j];
+      if (CJK_NAME_RE.test(a) === CJK_NAME_RE.test(b)) continue;
+      if (nameDigits(a) !== nameDigits(b)) continue;
+      return [CJK_NAME_RE.test(a) ? a : b];
+    }
+  }
+  return uniq;
+}
+
 /** 标题里的游戏名常常带注释，这里只放行「像一款作品」的短名。 */
 function usableGameName(raw: string | null | undefined): string | null {
   const name = (raw ?? '').trim().replace(/^《|》$/g, '');
@@ -394,7 +443,12 @@ export function buildFreshPicks(topics: BoardEntry[], input: FreshInput, limit =
     if (FRESH_SOLD.test(rawText)) continue;
     if (FRESH_REMAKE.test(rawText)) continue;
     // 必须是「明确单一游戏名」：两个以上名字说明这条讲的是对比/合集，不适合当选品线索。
-    const names = (e.games ?? []).map(usableGameName).filter((x): x is string => !!x);
+    // 同一款游戏常常同时给出中文名和英文名（「女神异闻录6 / Persona 6」），
+    // 以前这里要求 games 只有一项，别名对会被当成「多款对比」误杀——
+    // 创意新游长期空池有一部分就是它们造成的。先合并别名，再判是否单一作品。
+    const names = aliasGameNames(
+      (e.games ?? []).map(usableGameName).filter((x): x is string => !!x)
+    );
     if (names.length !== 1) continue;
     const name = names[0];
     const key = normName({ game_key: name } as BoardEntry);
@@ -458,7 +512,9 @@ export function buildPools(entries: PooledEntry[], input: PoolInput = {}, watch?
     }
     // 有 appid 就按 appid 归并：同一个游戏的两条记录（《Usagi Shima》和《兔兔岛》）
     // 中文名不同、归一化后也不相等，只有 appid 能证明它们是同一款。
-    const key = `${pooled.stage}|${pooled.appid ? `appid:${pooled.appid}` : `name:${normName(pooled)}`}`;
+    // 键里不再带 stage：同一款作品（按 appid 优先、其次归一化名）只进一个池，
+    // 以前「预告期」和「发售期」两条会各自占一个名额，同一游戏在两个池各出现一次。
+    const key = pooled.appid ? `appid:${pooled.appid}` : `name:${normName(pooled)}`;
     const prev = best.get(key);
     if (!prev || (pooled.stage_score ?? 0) > (prev.stage_score ?? 0)) best.set(key, pooled);
     else prev.also = (prev.also ?? 1) + 1;

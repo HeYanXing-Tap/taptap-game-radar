@@ -86,6 +86,12 @@ jobs:
         with:
           node-version: '24'
 
+      # 测试门禁：以前 CI 只在 PR 上跑 npm test，直接推 main 的改动（我们平时就是这么推）
+      # 完全不过门；跑一轮云端要烧几十万 token，先花 20 秒确认代码没坏再抓。
+      - name: 自检（不联网、不花钱）
+        working-directory: app
+        run: npm test
+
       # 小黑盒没有可用的公开接口（要 _rnd 反爬 token），只能渲染页面再读 DOM。
       # 装一个 Chrome for Testing，路径通过 CHROME_BIN 传给抓取代码。
       - name: 安装 Chrome（小黑盒页面渲染用）
@@ -205,22 +211,54 @@ jobs:
       # actions/cache 的 post-job 保存的是它自己那份 path，
       # 所以要把这一轮跑完的库拷回 staging，否则缓存里永远是上一次的旧库。
       - name: 把本轮结果放回缓存目录
+        id: stage-db
         if: always()
         run: |
           set -e
           if [ ! -f app/data/radar.db ]; then echo "没有产出库，跳过"; exit 0; fi
+          # 先验完整性再进缓存：半截/损坏的库如果覆盖了缓存，下一次跑会从坏库开始，
+          # 而且这种坏是静默的（数据库能打开但数据没了）。integrity_check 必须返回 ok。
+          node --disable-warning=ExperimentalWarning --input-type=module -e '
+            import { DatabaseSync } from "node:sqlite";
+            const db = new DatabaseSync("app/data/radar.db", { readOnly: true });
+            const r = db.prepare("PRAGMA integrity_check").all();
+            const msgs = r.map((x) => Object.values(x)[0]);
+            const items = db.prepare("SELECT COUNT(*) AS n FROM items").all()[0].n;
+            db.close();
+            if (msgs.length !== 1 || msgs[0] !== "ok" || !(items > 0)) {
+              console.error("数据库完整性检查失败:", JSON.stringify(msgs), "items=", items);
+              process.exit(1);
+            }
+            console.log("数据库完整性检查通过，items =", items);
+          '
           mkdir -p .cache-db
           cp app/data/radar.db .cache-db/radar.db
           ls -lh .cache-db/radar.db | awk '{print "待缓存库大小:", $5}'
 
       # actions/cache 的自动保存会在前面任一步失败时被跳过，
-      # 那样这一轮抓到的数据就白跑了。这里显式存一份，且失败也存。
+      # 那样这一轮抓到的数据就白跑了。这里显式存一份，且失败也存（但只存通过完整性检查的）。
       - name: 保存数据库缓存
-        if: always()
+        if: always() && steps.stage-db.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: .cache-db/radar.db
           key: radar-db-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # 数据库只存在 Actions 缓存里，7 天没访问就过期（这次 12-07 缓存没了，
+      # 线上凭空多出 10 天断档）。每轮顺手存一份 artifact，留 30 天可追溯、可手工恢复。
+      - name: 备份数据库（artifact，留 30 天）
+        if: always() && steps.stage-db.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: radar-db-${{ github.run_id }}
+          path: .cache-db/radar.db
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: 信源健康摘要（写入运行摘要）
+        if: always()
+        working-directory: app
+        run: node --disable-warning=ExperimentalWarning scripts/health-report.mjs >> "$GITHUB_STEP_SUMMARY" || true
 
       # 站点与数据只发到 gh-pages，不再回写 main：
       # main 只放代码，发布产物单独一条分支，协作者的 PR 就不会被 bot 每天两次的提交顶来顶去，

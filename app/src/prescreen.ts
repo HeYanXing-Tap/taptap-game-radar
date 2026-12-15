@@ -99,13 +99,14 @@ export async function prescreenQueue(
          JOIN sources s ON s.id = i.source_id
          LEFT JOIN prescreen p ON p.item_id = i.id AND p.radar = ?
          LEFT JOIN scores sc ON sc.item_id = i.id AND sc.radar = ?
-         WHERE (p.id IS NULL OR p.related IS NULL OR (? = 'game' AND p.game_name IS NULL)) AND i.is_dup = 0
+         WHERE (p.id IS NULL OR p.related IS NULL) AND i.is_dup = 0
            AND COALESCE(i.published_at, i.fetched_at) >= ?
          ORDER BY COALESCE(i.published_at, i.fetched_at) DESC
          LIMIT ?`,
         radar,
         radar,
-        radar,
+        // 以前这里还有第三个 radar 参数用于「game_name 为空则重筛」，但预筛模型不一定给得出游戏名，
+        // 这些行每轮都会被重新选中、重复烧调用。现在只筛真正没筛过的行。
         new Date(Date.now() - days * 86_400_000).toISOString(),
         limit
       );
