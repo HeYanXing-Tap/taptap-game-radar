@@ -87,14 +87,14 @@
       "type": "rss",
       "url": "https://www.reddit.com/r/games/.rss",
       "tier": 2,
-      "enabled": false,
+      "enabled": true,
       "intervalMin": 60,
       "headers": {
         "User-Agent": "game-radar/0.1 (by tap-editor)",
         "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8"
       },
       "adapter": {},
-      "note": "已停用（2026-11-26）：Reddit 对无登录访问全面关闭——.rss 返回 404、hot.json 403、old.reddit 302 跳登录。换 UA 无效，公共 redlib 镜像全部不可达。恢复方式：等 Reddit 放开或申请 OAuth（需注册 app + 走授权码流程）。"
+      "note": "2026-12-15 复测：直连 .rss 仍 404/403，但走 rss2json 兜底 200，可拿 r/Games 热帖（约 25 条，含标题+媒体图）。已恢复启用，直连失败自动回退 rss2json。旧记录：2026-11-26 停用（无登录访问关闭）。"
     }
   ]
 }

@@ -13,7 +13,7 @@ import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
 import { buildFreshPicks, poolOf } from '../src/pools.ts';
 import { computeNewFlags, growthFromRising, isNewWithin, rankRising } from '../src/export.ts';
-import { BILI_SIGNAL, DOM_QUIRK_QUOTA, DOMESTIC_MEDIA, MILESTONE_QUOTA, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cleanGallery, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, extractGallery, isFakeOfficial, isMainstreamAaa, isMilestoneTitle, isOverseasEnglish, milestonePriorityOf, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, rowsToEntries, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
+import { BILI_SIGNAL, DOM_QUIRK_QUOTA, DOMESTIC_MEDIA, MILESTONE_QUOTA, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cleanGallery, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, eventKeyOf, extractGallery, isFakeOfficial, isMainstreamAaa, isMilestoneTitle, isOverseasEnglish, milestonePriorityOf, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, rowsToEntries, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
 import { readFileSync } from 'node:fs';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
@@ -473,11 +473,11 @@ console.log('\n[15] 推特素材：时效/标题闸/合并/衰减');
   ok('繁简标题归一到同一个键',
     socialMergeKey('小島秀夫 Official Trailer') === socialMergeKey('小岛秀夫'));
 
-  const full = socialTotal({ visual_hook: 5, punchiness: 5, shareability: 5, taptap_fit: 5 });
+  const full = socialTotal({ visual_hook: 10, punchiness: 10, shareability: 10, taptap_fit: 10 });
   ok('四维满分折算 100', full === 100, String(full));
-  const mix = socialTotal({ visual_hook: 4, punchiness: 3, shareability: 3, taptap_fit: 2 });
-  ok('4/3/3/2 折算 62', mix === 62, String(mix));
-  ok('越界分数被夹住（6 分按 5 分、-1 按 0 分）', socialTotal({ visual_hook: 6, punchiness: 9, shareability: -1, taptap_fit: 5 }) === 75);
+  const mix = socialTotal({ visual_hook: 8, punchiness: 6, shareability: 6, taptap_fit: 4 });
+  ok('0–10 刻度 8/6/6/4 折算 62', mix === 62, String(mix));
+  ok('越界分数被夹住（12 按 10、-1 按 0）', socialTotal({ visual_hook: 12, punchiness: 18, shareability: -1, taptap_fit: 10 }) === 75);
 
   ok('0–6 小时衰减 1.0', decayFor(5) === 1.0);
   ok('12 小时衰减 0.92', decayFor(12) === 0.92);
@@ -519,6 +519,13 @@ console.log('\n[15] 推特素材：时效/标题闸/合并/衰减');
   ok('导出前去重，只留 1 条', dup.length === 1, String(dup.length));
   ok('去重保留分数更高的那条', dup[0] && dup[0].total === 80);
   ok('被合并条目的链接进 alt_urls', dup[0] && dup[0].alt_urls.some((a) => a.url === 'https://bili/1'));
+
+  const sameEvent = dedupeEntries([
+    { ...mk({ key: 'e1', title: '《异人之下》预下载开启，登顶App Store免费榜第一 🏆', url: 'https://gk/1' }), bucket: 'debate', has_gameplay: false, is_official_video: false, asia_edge: false, total: 84, decayed: 84, hours_ago: 8, cn_hook: '', tweet_hook: '', tweet_reply_bait: '', media_tip: '', why: '', alt_urls: [] },
+    { ...mk({ key: 'e2', title: '《异人之下》预下载已开启，PC、手机、鸿蒙多端互通，12月17日正式开服', url: 'https://gk/2' }), bucket: 'debate', has_gameplay: false, is_official_video: false, asia_edge: false, total: 84, decayed: 79, hours_ago: 22, cn_hook: '', tweet_hook: '', tweet_reply_bait: '', media_tip: '', why: '', alt_urls: [] },
+  ]);
+  ok('同游戏同事件（《异人之下》预下载）跨源合并 1 条', sameEvent.length === 1, String(sameEvent.length));
+  ok('同事件合并不误并同游戏不同事件', eventKeyOf('《丝之歌》免费DLC「悲恸之海」30分钟实机') !== eventKeyOf('《丝之歌》补丁：修掉 Groll 粪便 bug'));
 }
 
 console.log('\n[16] 推特素材：国内一手与二手回流');
@@ -546,6 +553,8 @@ console.log('\n[17] 推特素材：四桶归一 / 国内一手硬规则 / 大作
 {
   ok('crossover 归一为 geek', normalizeBucket('crossover') === 'geek');
   ok('未知桶兜底 quirk', normalizeBucket('whatever') === 'quirk');
+  ok('实机 + 官方 → 不论模型给什么桶都归 gameplay', normalizeBucket('geek', { has_gameplay: true, is_official_video: true }) === 'gameplay');
+  ok('无实机 → 仍按模型给的桶', normalizeBucket('debate', { has_gameplay: false, is_official_video: true }) === 'debate');
   ok('YouTube 英文频道永远不是国内一手', isOverseasEnglish({ platform: 'youtube', author: 'PlayStation', domestic: false }) === true);
   ok('YouTube 中文官号不算海外英文源', isOverseasEnglish({ platform: 'youtube', author: '米哈游', domestic: false }) === false);
   ok('PlayStation 频道的生化危机 → 已知大作', isMainstreamAaa({ title: 'Resident Evil Requiem Trailer', sourceName: 'PlayStation' }) === true);
@@ -714,6 +723,13 @@ console.log('\n[18] 推特素材：国内游戏节点快车道');
   ok('海外网页声称国内一手 → 被来源闸门拦掉（62 分不出榜）', foreign.length === 0);
   const bili = rowsToEntries([srow({ platform: 'bilibili', payload_json: JSON.stringify({ domestic: false }), score_json: cnScore(true) })], 48);
   ok('B 站一手 62 分 → 入榜且 cn_exclusive=true', bili.length === 1 && bili[0].cn_exclusive === true);
+
+  // 榜单按质量分排序：老的 90 分应该排在新的 70 分前面（时效只做 72h 上限）
+  const nowMs = Date.now();
+  const older = srow({ key: 't1', total: 90, published_at: new Date(nowMs - 30 * 3600 * 1000).toISOString() });
+  const newer = srow({ key: 't2', total: 70, published_at: new Date(nowMs - 1 * 3600 * 1000).toISOString(), score_json: cnScore(false) });
+  const sorted = rowsToEntries([newer, older], 48);
+  ok('按质量分排序：30h 前的 90 分排在 1h 前的 70 分之前', sorted.length === 2 && sorted[0].total === 90 && sorted[1].total === 70, sorted.map((x) => x.total).join(','));
 
   // 配额按剩余名额重算：50 席、8 条节点后，B 站仍保底 18，YouTube 不再只剩 4 席
   const picked2 = pickForScoring(pool, new Set(), 50);

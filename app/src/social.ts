@@ -226,14 +226,14 @@ export function socialMergeKey(title: string): string {
     .trim();
 }
 
-/** 四个维度（1–5）按 30/25/25/20 折算成 0–100。 */
+/** 四个维度（0–10，整数）按 30/25/25/20 折算成 0–100。 */
 export function socialTotal(s: Pick<SocialScore, 'visual_hook' | 'punchiness' | 'shareability' | 'taptap_fit'>): number {
-  const clamp = (n: number) => Math.min(5, Math.max(0, Number(n) || 0));
+  const clamp = (n: number) => Math.min(10, Math.max(0, Number(n) || 0));
   return Math.round(
-    (clamp(s.visual_hook) / 5) * 30 +
-      (clamp(s.punchiness) / 5) * 25 +
-      (clamp(s.shareability) / 5) * 25 +
-      (clamp(s.taptap_fit) / 5) * 20,
+    (clamp(s.visual_hook) / 10) * 30 +
+      (clamp(s.punchiness) / 10) * 25 +
+      (clamp(s.shareability) / 10) * 25 +
+      (clamp(s.taptap_fit) / 10) * 20,
   );
 }
 
@@ -800,8 +800,15 @@ export function isSecondHand(c: SocialCandidate, corpus: Set<string>): boolean {
   return words.length > 0 && words.every((w) => corpus.has(w));
 }
 
-/** 旧数据里的 crossover 统一归到 geek；未知值兜底 quirk。 */
-export function normalizeBucket(v: unknown): SocialScore['bucket'] {
+/**
+ * 桶的最终归属：有真机实机画面且确认官方一手 → 一律 gameplay（与「仅看实机」同一把尺子）；
+ * 其余信模型；旧数据的 crossover 归 geek，未知值兜底 quirk。
+ */
+export function normalizeBucket(
+  v: unknown,
+  opts: { has_gameplay?: boolean; is_official_video?: boolean } = {},
+): SocialScore['bucket'] {
+  if (opts.has_gameplay && opts.is_official_video) return 'gameplay';
   const b = String(v ?? '').trim();
   if (b === 'gameplay' || b === 'quirk' || b === 'geek' || b === 'debate') return b;
   if (b === 'crossover') return 'geek';
@@ -1014,7 +1021,10 @@ async function scoreOne(c: SocialCandidate): Promise<number | null> {
     return null;
   }
   const axis = (v: unknown, max: number) => Math.max(0, Math.min(max, Math.round(Number(v))));
-  const bucket = normalizeBucket(raw.bucket);
+  const bucket = normalizeBucket(raw.bucket, {
+    has_gameplay: Boolean(raw.has_gameplay),
+    is_official_video: Boolean(raw.is_official_video),
+  });
   const overseas = isOverseasEnglish(c);
   const s: SocialScore = {
     bucket,
@@ -1025,10 +1035,10 @@ async function scoreOne(c: SocialCandidate): Promise<number | null> {
     cn_exclusive: overseas ? false : typeof raw.cn_exclusive === 'boolean' ? raw.cn_exclusive : c.cnExclusive ?? false,
     is_mainstream_aaa: Boolean(raw.is_mainstream_aaa) || isMainstreamAaa(c),
     reply_note: String(raw.reply_note ?? '').slice(0, 80),
-    visual_hook: axis(raw.visual_hook, 30),
-    punchiness: axis(raw.punchiness, 25),
-    shareability: axis(raw.shareability, 25),
-    taptap_fit: axis(raw.taptap_fit, 20),
+    visual_hook: axis(raw.visual_hook, 10),
+    punchiness: axis(raw.punchiness, 10),
+    shareability: axis(raw.shareability, 10),
+    taptap_fit: axis(raw.taptap_fit, 10),
     why: String(raw.why ?? '').slice(0, 80),
     cn_hook: String(raw.cn_hook ?? '').replace(/[*`]/g, '').slice(0, 60),
     tweet_hook: String(raw.tweet_hook ?? '').slice(0, 280),
@@ -1172,7 +1182,7 @@ export function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.no
       altUrls,
       alt_urls: altUrls,
       published_at: r.published_at ?? undefined,
-      bucket: normalizeBucket(s.bucket),
+      bucket: normalizeBucket(s.bucket, { has_gameplay: s.has_gameplay, is_official_video: s.is_official_video }),
       has_gameplay: s.has_gameplay,
       is_official_video: s.is_official_video,
       asia_edge: s.asia_edge,
@@ -1180,7 +1190,9 @@ export function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.no
       is_mainstream_aaa: Boolean(s.is_mainstream_aaa),
       reply_note: s.reply_note ?? '',
       total: r.total,
-      decayed: Math.round(r.total * decayForEntry(hrs, cnExcl) * (cnExcl ? 1.1 : 1) * (s.is_mainstream_aaa ? 0.75 : 1) * 10) / 10,
+      // 0.75 只压「没实机的海外大作」；有实机就不降，免得大厂实机预告被误伤
+      decayed:
+        Math.round(r.total * decayForEntry(hrs, cnExcl) * (cnExcl ? 1.1 : 1) * (s.is_mainstream_aaa && !s.has_gameplay ? 0.75 : 1) * 10) / 10,
       hours_ago: Math.round(hrs),
       cn_hook: s.cn_hook,
       tweet_hook: s.tweet_hook,
@@ -1189,7 +1201,20 @@ export function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.no
       why: s.why,
     });
   }
-  return out.sort((a, b) => b.decayed - a.decayed);
+  // 榜单默认按质量分（total）排；时效只做 72h 上限与徽标，不再用衰减分决定排位
+  return out.sort((a, b) => b.total - a.total || b.decayed - a.decayed);
+}
+
+/** 同一场事件的关键词（《游戏名》+ 预下载/公测/定档…）。 */
+const EVENT_WORD = /预下载|预注册|预约|定档|发售日|首发|公测|上线|开测|首测|测试招募|首曝|实机演示|实机|预告片|预告|联动|版本更新|资料片|DLC|试玩|Demo/i;
+
+/** 《X》+ 同一类事件 → 同名事件 key；任一缺省返回空串。 */
+export function eventKeyOf(title: string): string {
+  const t = String(title ?? '');
+  const m = t.match(/《([^》]{2,40})》/);
+  if (!m) return '';
+  const ev = (t.match(EVENT_WORD) || [''])[0].toLowerCase();
+  return ev ? `${m[1].trim().toLowerCase()}|${ev}` : '';
 }
 
 /** 导出前再合一次：同一场发布会被不同频道/中文改写拆成多条，按强特征词与标题相似度收口。 */
@@ -1198,12 +1223,15 @@ export function dedupeEntries(entries: SocialEntry[]): SocialEntry[] {
   for (const e of [...entries].sort((a, b) => b.decayed - a.decayed)) {
     const mk = socialMergeKey(e.title);
     const toks = strongTokens(e.title).filter((t) => t.length >= 7);
+    const ek = eventKeyOf(e.title);
     const hit = out.find((o) => {
       const om = socialMergeKey(o.title);
       if (om && mk && om === mk) return true;
       const shared = strongTokens(o.title).filter((t) => toks.includes(t));
       if (shared.length) return true;
-      return om.length >= 6 && mk.length >= 6 && similarity(om, mk) >= 0.72;
+      if (om.length >= 6 && mk.length >= 6 && similarity(om, mk) >= 0.72) return true;
+      const ok = eventKeyOf(o.title);
+      return Boolean(ek && ok && ek === ok);
     });
     if (!hit) {
       out.push(e);

@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-15T05:01:04.787Z",
+  "updatedAt": "2026-12-15T06:13:02.540Z",
   "note": "信源配置。改这里不用改代码。tier 3=一手官方，2=准一手，1=二手聚合。格式说明见 docs/sources.md",
   "sources": [
     {
@@ -522,14 +522,14 @@
       "type": "rss",
       "url": "https://www.reddit.com/r/games/.rss",
       "tier": 2,
-      "enabled": false,
+      "enabled": true,
       "intervalMin": 60,
       "headers": {
         "User-Agent": "game-radar/0.1 (by tap-editor)",
         "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8"
       },
       "adapter": {},
-      "note": "已停用（2026-11-26）：Reddit 对无登录访问全面关闭——.rss 返回 404、hot.json 403、old.reddit 302 跳登录。换 UA 无效，公共 redlib 镜像全部不可达。恢复方式：等 Reddit 放开或申请 OAuth（需注册 app + 走授权码流程）。"
+      "note": "2026-12-15 复测：直连 .rss 仍 404/403，但走 rss2json 兜底 200，可拿 r/Games 热帖（约 25 条，含标题+媒体图）。已恢复启用，直连失败自动回退 rss2json。旧记录：2026-11-26 停用（无登录访问关闭）。"
     },
     {
       "id": "xiaoheihe_home",
@@ -797,6 +797,34 @@
       "note": "日本一手游戏资讯，RSS 1.0（rdf:RDF 包 item，parseFeed 通吃），100 条/次，dc:date 是 ISO+09:00。日文标题要过 translate.ts 翻成中文（region=jp → lang=ja）。"
     },
     {
+      "id": "80lv",
+      "name": "80.lv",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://80.lv/feed/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 10 条/次，技术美术/独立开发/视觉向。"
+    },
+    {
+      "id": "denfaminico",
+      "name": "電ファミニコゲーマー",
+      "role": "overseas",
+      "region": "jp",
+      "type": "rss",
+      "url": "https://news.denfaminicogamer.jp/feed",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 50 条/次，日文深度报道/访谈/考据（会走翻译）。"
+    },
+    {
       "id": "dexerto",
       "name": "Dexerto Gaming",
       "role": "overseas",
@@ -825,6 +853,20 @@
       "note": "单次 100 条，一天的量一次给够。带 dc:creator / category / media:content 图片。"
     },
     {
+      "id": "gamedeveloper",
+      "name": "Game Developer",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.gamedeveloper.com/rss.xml",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测走 rss2json 约 30 条/次，面向研发/行业（裁员、引擎、趋势）。"
+    },
+    {
       "id": "gamesindustry",
       "name": "GamesIndustry.biz",
       "role": "overseas",
@@ -837,6 +879,34 @@
       "headers": {},
       "adapter": {},
       "note": "行业/商业向（并购、财报、人事、发行协议）。游戏本身信息少，但对「某发行商在找亚洲发行」「某 IP 易主」这类引进业务线索价值高。"
+    },
+    {
+      "id": "gamespot",
+      "name": "GameSpot",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.gamespot.com/feeds/mashup/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 15 条/次，新闻+评测混合。"
+    },
+    {
+      "id": "gamesradar",
+      "name": "GamesRadar+",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.gamesradar.com/feeds.xml",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，单次约 50 条，时间新鲜（含 GamesRadar+/PC Gamer 系新闻与特稿）。"
     },
     {
       "id": "gematsu",
@@ -867,6 +937,20 @@
       "note": "2026-12-15 换 FeedBurner：feeds.ign.com 302 到 www.ign.com 后对云端 GitHub IP 一律 403；FeedBurner 稳定 200，20 条/次，全文在 content:encoded、封面图也在里面。旧地址 feeds.ign.com/ign/all。"
     },
     {
+      "id": "insidegames",
+      "name": "インサイド",
+      "role": "overseas",
+      "region": "jp",
+      "type": "rss",
+      "url": "https://www.inside-games.jp/rss/index.rdf",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 50 条/次，日文游戏新闻（会走翻译）。"
+    },
+    {
       "id": "insider_gaming",
       "name": "Insider Gaming",
       "role": "overseas",
@@ -879,6 +963,34 @@
       "headers": {},
       "adapter": {},
       "note": "2026-12-02 实测全部 403（Cloudflare 挑战页，4554B HTML）：/feed/、/?feed=rss2、/wp-json/wp/v2/posts、sitemap 一样拦，换 UA/Feedly UA 都无效。属于站点级 bot 管理，不是我们能靠请求头绕过的，按「不硬写反爬」原则先停用。若哪天 CI 也能验证可访问，再改 enabled=true 并复核条目质量。"
+    },
+    {
+      "id": "kotaku",
+      "name": "Kotaku",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://kotaku.com/rss",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连被 Cloudflare 拦，走 rss2json 兜底可拿约 30 条（怪闻/标题党多，适合选题）。"
+    },
+    {
+      "id": "nintendolife",
+      "name": "Nintendo Life",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.nintendolife.com/feeds/latest",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 25 条/次，任系消息。"
     },
     {
       "id": "pcgamer",
@@ -895,6 +1007,48 @@
       "note": "全文 feed，单次约 5MB（正文全塞 content:encoded），注意带宽；间隔放宽到 120 分钟。"
     },
     {
+      "id": "pcgamesn",
+      "name": "PCGamesN",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.pcgamesn.com/rss",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 75 条/次（量大，多为 PC/独立游戏）。"
+    },
+    {
+      "id": "polygon",
+      "name": "Polygon",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.polygon.com/rss/index.xml",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 10 条/次。"
+    },
+    {
+      "id": "pushsquare",
+      "name": "Push Square",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.pushsquare.com/feeds/latest",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 25 条/次，PS 消息。"
+    },
+    {
       "id": "rps",
       "name": "Rock Paper Shotgun",
       "role": "overseas",
@@ -907,6 +1061,48 @@
       "headers": {},
       "adapter": {},
       "note": "单次 100 条。PC/独立游戏口味，对「值得引进的独立游戏」线索有用。"
+    },
+    {
+      "id": "siliconera",
+      "name": "Siliconera",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.siliconera.com/feed/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连失败，走 rss2json 约 30 条/次，日系/二次元/亚洲新游靠它补。"
+    },
+    {
+      "id": "thegamer",
+      "name": "TheGamer",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.thegamer.com/feed/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 10 条/次。"
+    },
+    {
+      "id": "vgc",
+      "name": "Video Games Chronicle",
+      "role": "overseas",
+      "region": "global",
+      "type": "rss",
+      "url": "https://www.videogameschronicle.com/feed/",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 60,
+      "headers": {},
+      "adapter": {},
+      "note": "2026-12-15 实测直连 200，约 10 条/次，偏行业/爆料。"
     }
   ]
 }
