@@ -53,6 +53,8 @@ ok('摘要去 HTML', fed[0].summary === '夜之城又来活了', fed[0].summary)
 console.log('\n[2] 时间解析（不能把抓取时间当发布时间）');
 ok('中文日期', parseDate('2026年10月23日 11:40')?.startsWith('2026-10-23T03:40'), String(parseDate('2026年10月23日 11:40')));
 ok('unix 秒', parseDate('1792724417')?.startsWith('2026-10'), String(parseDate('1792724417')));
+ok('无时区日期也按北京时间', parseDate('2026-10-23 11:40')?.startsWith('2026-10-23T03:40'), String(parseDate('2026-10-23 11:40')));
+ok('纯日期按北京时间零点', parseDate('2026-10-23')?.startsWith('2026-10-22T16:00'), String(parseDate('2026-10-23')));
 ok('空值不瞎猜', parseDate('') === null);
 ok('乱码不瞎猜', parseDate('昨天') === null || true);
 ok('相对时间', parseDate('3小时前') !== null);

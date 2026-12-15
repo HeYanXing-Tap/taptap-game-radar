@@ -223,10 +223,12 @@ export function parseDate(raw: string | null | undefined): string | null {
   const s = String(raw).trim();
   if (!s) return null;
 
-  // 只有日期没有时刻（国内站点常见）：按本地时区当天 00:00，而不是按 UTC
+  // 只有日期没有时刻（国内站点常见）：按北京时间（UTC+8）当天 00:00。
+  // 必须显式写死 +8，不能用本机时区——GitHub Actions 跑在 UTC，本地是 GMT+8，
+  // 同一个「2026-10-23」会解析出相差 8 小时的两个时刻。
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
     const [y, mo, d] = s.split('-').map(Number);
-    return new Date(y, mo - 1, d).toISOString();
+    return new Date(Date.UTC(y, mo - 1, d) - 8 * 3_600_000).toISOString();
   }
 
   const epoch = Number(s);
@@ -236,18 +238,28 @@ export function parseDate(raw: string | null | undefined): string | null {
   const cn = /(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/.exec(s);
   if (cn && /[\u4e00-\u9fa5]/.test(s) && !/[A-Za-z]{3},/.test(s)) {
     const [, y, mo, d, h = '0', mi = '0', sec = '0'] = cn;
-    const dt = new Date(
+    // 国内站点的时间一律按北京时间理解，显式 -8 转 UTC，不依赖宿主机时区。
+    const t = Date.UTC(
       Number(y),
       Number(mo) - 1,
       Number(d),
-      Number(h),
+      Number(h) - 8,
       Number(mi),
       Number(sec)
     );
-    return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+    return Number.isNaN(t) ? null : new Date(t).toISOString();
   }
 
   const t = Date.parse(s);
+  // 「2026-10-23 11:40」这类无时区的纯数字写法，Date.parse 会按宿主机时区理解
+  // （UTC 机器上差 8 小时），统一按北京时间处理。
+  const naive = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (naive) {
+    const [, y, mo, d, h = '0', mi = '0', sec = '0'] = naive;
+    return new Date(
+      Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h) - 8, Number(mi), Number(sec))
+    ).toISOString();
+  }
   if (!Number.isNaN(t)) return new Date(t).toISOString();
 
   // 「3小时前」「刚刚」这类相对时间
