@@ -182,6 +182,8 @@ export async function fetchSource(
     // --force 时忽略缓存校验，否则调试时永远拿到 304
     etag: force ? null : src.etag,
     lastModified: force ? null : src.last_modified,
+    // 429/5xx/超时最多再试两次：GitHub 共享出口遇 itch.io 限流时有机会缓过来
+    retries: 2,
   });
   if (res.notModified) return { items: [], notModified: true };
   if (!res.ok) return { items: [], error: res.error ?? `HTTP ${res.status}` };

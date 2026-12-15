@@ -396,6 +396,7 @@ button { font-family: inherit; }
   background: var(--line);
   border: 0;
   border-radius: 999px;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
@@ -908,6 +909,33 @@ td.num { font-family: var(--num); font-size: 12.5px; color: var(--text); }
 .pill.ok { color: var(--accent-deep); background: var(--accent-bg-2); }
 .pill.bad { color: #b91c1c; background: #fee2e2; }
 
+/* 桌面端信源表外面包一层 .table-wrap 防窄窗溢出 */
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+/* 手机端信源表：改成卡片（名称 + 状态角标 + 一行元信息），
+   不再把 6 列硬挤成竖排字，也不让整页横向溢出 */
+@media (max-width: 640px) {
+  .srctbl { display: block; border: 0; background: transparent; border-radius: 0; font-size: 13px; }
+  .srctbl thead { display: none; }
+  .srctbl tbody { display: block; }
+  .srctbl tr {
+    position: relative; display: block;
+    margin: 0 0 10px; padding: 12px 14px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  }
+  .srctbl tr:hover { background: var(--card); }
+  .srctbl td { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; vertical-align: middle; }
+  .srctbl td:nth-child(1) { display: block; padding-right: 84px; font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--ink); }
+  .srctbl td:nth-child(1) br + span { display: block; margin-top: 2px; font-weight: 400; }
+  .srctbl td:nth-child(6) { position: absolute; top: 10px; right: 12px; }
+  .srctbl td:nth-child(2) { margin-top: 8px; margin-right: 6px; }
+  .srctbl td:nth-child(3) { margin-top: 8px; margin-right: 10px; }
+  .srctbl td:nth-child(4)::before { content: '产出'; color: var(--mute); font-size: 11.5px; }
+  .srctbl td:nth-child(4) { margin-top: 8px; margin-right: 10px; font-size: 12.5px; }
+  .srctbl td:nth-child(5)::before { content: '最近成功'; color: var(--mute); font-size: 11.5px; }
+  .srctbl td:nth-child(5) { margin-top: 8px; font-size: 12px; white-space: nowrap; }
+}
+
 /* ── 窄屏 ──────────────────────────────────────────────── */
 @media (max-width: 1024px) {
   .grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
@@ -923,7 +951,7 @@ td.num { font-family: var(--num); font-size: 12.5px; color: var(--text); }
   .mk-grid { grid-template-columns: 1fr; gap: 10px 0; }
   .mk-left { flex-direction: row; align-items: center; gap: 10px; border-right: 0; padding-right: 0; }
   .mk-body { grid-template-columns: 1fr; }
-  .row { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; padding: 14px 14px; }
+  .row { grid-template-columns: 44px minmax(0, 1fr); gap: 12px; padding: 14px 52px 14px 14px; }
   .row h3 { font-size: 15.5px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
   .gbody { padding: 10px 12px 12px; }

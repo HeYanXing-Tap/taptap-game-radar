@@ -747,6 +747,37 @@ console.log('\n[18] 推特素材：国内游戏节点快车道');
   ok('趣味词含 AI 做游戏 / 整活游戏 / 离谱游戏', ['AI做游戏', '整活游戏', '离谱游戏'].every((k) => socialCfgRaw.bili.funKeywords.includes(k)));
 }
 
+
+// ── 429 重试：本地小服务器先 429（Retry-After: 0）再 200，politeFetch 应该自己重试成功
+console.log('\n[22] 限流重试 / 解析补强');
+{
+  const { createServer } = await import('node:http');
+  const { politeFetch } = await import('../src/fetch.ts');
+  let hits = 0;
+  const srv = createServer((req, res) => {
+    hits++;
+    if (hits === 1) {
+      res.writeHead(429, { 'Retry-After': '0', 'Content-Type': 'text/plain' });
+      res.end('slow down');
+    } else {
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      res.end('<rss></rss>');
+    }
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  const r = await politeFetch(`http://127.0.0.1:${port}/feed.xml`, { retries: 1, timeoutMs: 5000 });
+  srv.close();
+  ok('429 会按 Retry-After 等一会儿重试一次', hits === 2 && r.ok && r.status === 200, `hits=${hits} status=${r.status}`);
+  const ignLike = `<?xml version="1.0"?><rss><channel><item>
+    <title>Hello</title><link>https://www.ign.com/articles/x</link>
+    <description>纯文字描述没有图</description><pubDate>Tue, 15 Dec 2026 00:43:38 +0000</pubDate>
+    <content:encoded><![CDATA[<p>x</p><img src="https://assets-prd.ignimgs.com/a.jpg" />]]></content:encoded>
+  </item></channel></rss>`;
+  const it = parseFeed(ignLike, 'https://www.ign.com/')[0];
+  ok('description 没图时从 content:encoded 抽封面（IGN 换源）', it?.image === 'https://assets-prd.ignimgs.com/a.jpg', String(it?.image));
+}
+
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);
 process.exit(fail === 0 ? 0 : 1);

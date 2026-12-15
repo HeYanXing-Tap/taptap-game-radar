@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-10T08:22:59.390Z",
+  "updatedAt": "2026-12-15T05:01:04.787Z",
   "note": "信源配置。改这里不用改代码。tier 3=一手官方，2=准一手，1=二手聚合。格式说明见 docs/sources.md",
   "sources": [
     {
@@ -858,13 +858,13 @@
       "role": "overseas",
       "region": "global",
       "type": "rss",
-      "url": "https://feeds.ign.com/ign/all",
+      "url": "https://feeds.feedburner.com/ign/games-all",
       "tier": 2,
       "enabled": true,
       "intervalMin": 60,
       "headers": {},
       "adapter": {},
-      "note": "302 到 www.ign.com/rss/articles/feed（等价），单次 20 条；有 atom:next 可翻页 ?start=20&count=20。description 为空，摘要在 content:encoded 里。"
+      "note": "2026-12-15 换 FeedBurner：feeds.ign.com 302 到 www.ign.com 后对云端 GitHub IP 一律 403；FeedBurner 稳定 200，20 条/次，全文在 content:encoded、封面图也在里面。旧地址 feeds.ign.com/ign/all。"
     },
     {
       "id": "insider_gaming",

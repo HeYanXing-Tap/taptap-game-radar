@@ -101,8 +101,11 @@ export function parseFeed(xml: string, baseUrl: string): Array<{
     const author = stripHtml(pick(b, ['dc:creator', 'author', 'name'])) || undefined;
     let image = attr(b, 'enclosure', 'url') || attr(b, 'media:thumbnail', 'url');
     if (!image) {
-      const im = /<img[^>]+src=["']([^"']+)["']/i.exec(pick(b, ['description', 'content:encoded', 'content']));
-      if (im) image = im[1];
+      // description 里常常没有图（IGN 的全文带图在 content:encoded），所以两块都要扫。
+      const im = /<img[^>]+src=["']([^"']+)["']/i.exec(
+        pick(b, ['content:encoded', 'content', 'description'])
+      );
+      if (im) image = decodeEntities(im[1]);
     }
     out.push({
       title,

@@ -1274,7 +1274,8 @@ async function renderSources() {
     return failBox(el, e, 'sources');
   }
   el.innerHTML = `
-    <table>
+    <div class="table-wrap">
+    <table class="srctbl">
       <thead><tr><th>信源</th><th>角色</th><th>分级</th><th>产出</th><th>最近成功</th><th>状态</th></tr></thead>
       <tbody>
         ${rows
@@ -1297,7 +1298,8 @@ async function renderSources() {
           )
           .join('')}
       </tbody>
-    </table>`;
+    </table>
+    </div>`;
 }
 
 

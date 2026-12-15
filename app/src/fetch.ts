@@ -79,6 +79,12 @@ export async function politeFetch(url: string, opts: FetchOpts = {}): Promise<Fe
         await sleep(1500 * (attempt + 1));
         continue;
       }
+      // 429：被限流时按 Retry-After（或指数退避）等一会儿再试，别立刻放弃这个源。
+      if (res.status === 429 && attempt < retries) {
+        lastErr = 'HTTP 429';
+        await sleep(retryWaitMs(res.headers.get('retry-after'), attempt));
+        continue;
+      }
       const body = await res.text();
       return { status: res.status, ok: res.ok, body, headers: res.headers, notModified: false };
     } catch (e) {
@@ -94,6 +100,21 @@ export async function politeFetch(url: string, opts: FetchOpts = {}): Promise<Fe
     notModified: false,
     error: lastErr,
   };
+}
+
+/** 429 时的等待时间：优先 Retry-After（秒或 HTTP 日期），否则 4s、16s 退避，最长 30s。 */
+function retryWaitMs(retryAfter: string | null, attempt: number): number {
+  let wait: number | null = null;
+  if (retryAfter) {
+    const secs = Number(retryAfter);
+    if (Number.isFinite(secs) && secs >= 0) wait = secs * 1000;
+    else {
+      const t = Date.parse(retryAfter);
+      if (Number.isFinite(t)) wait = Math.max(0, t - Date.now());
+    }
+  }
+  if (wait === null) wait = 4000 * (attempt + 1) * (attempt + 1);
+  return Math.min(wait, 30_000);
 }
 
 /** LLM 调用用这个，不走站点礼貌队列。 */
