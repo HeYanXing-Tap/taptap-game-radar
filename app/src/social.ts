@@ -11,6 +11,7 @@ import { APP_ROOT, hasLlm, llmConfig } from './config.ts';
 import { exec, foldTrad, log, nowIso, q, similarity, urlKey } from './db.ts';
 import { parseFeed } from './parsers.ts';
 import { politeFetch } from './fetch.ts';
+import { fetchFeedItems } from './feed.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 import { bvidPics, gamePopular, searchHot, spaceVideos } from './bili.ts';
@@ -328,20 +329,21 @@ async function fetchYouTube(): Promise<{ list: SocialCandidate[]; ok: string[]; 
       `https://www.youtube.com/feeds/videos.xml?playlist_id=UULF${bare}`,
       `https://www.youtube.com/feeds/videos.xml?channel_id=${ch.channelId}`,
     ];
-    let body = '';
+    let items: Awaited<ReturnType<typeof fetchFeedItems>>['items'] = [];
     for (const u of urls) {
-      const r = await politeFetch(u, { timeoutMs: 15000 });
-      if (r.ok && /<(entry|item)[\s>]/.test(r.body)) {
-        body = r.body;
+      const r = await fetchFeedItems(u, { timeoutMs: 15000 });
+      if (r.items.length) {
+        items = r.items;
+        if (r.via === 'rss2json') log(`  ↳ YouTube[${ch.name}]: 直连失败，经 rss2json 取回 ${r.items.length} 条`);
         break;
       }
     }
-    if (!body) {
+    if (!items.length) {
       failed.push(ch.name);
       continue;
     }
     ok.push(ch.name);
-    for (const it of parseFeed(body, 'https://www.youtube.com')) {
+    for (const it of items) {
       const vid = ytVideoId(it.url);
       if (!vid) continue;
       list.push({
@@ -462,13 +464,14 @@ async function fetchGeek(): Promise<{ list: SocialCandidate[]; ok: string[]; fai
   const ok: string[] = [];
   const failed: string[] = [];
   for (const g of socialConfig().geek) {
-    const r = await politeFetch(g.url, { timeoutMs: 15000 });
-    if (!r.ok || !/<(item|entry)[\s>]/.test(r.body)) {
+    const r = await fetchFeedItems(g.url, { timeoutMs: 15000 });
+    if (!r.items.length) {
       failed.push(g.name);
       continue;
     }
+    if (r.via === 'rss2json') log(`  ↳ 泛极客[${g.name}]: 直连失败，经 rss2json 取回 ${r.items.length} 条`);
     ok.push(g.name);
-    for (const it of parseFeed(r.body, g.url)) {
+    for (const it of r.items) {
       if (!withinHours(it.publishedAt ?? null, SOCIAL_WINDOW_H)) continue;
       list.push({
         key: `web:${urlKey(it.url)}`,
@@ -892,6 +895,8 @@ export async function fetchAll(): Promise<SocialPrescreen> {
     return true;
   });
   const merged = mergeCandidates(withMedia, socialConfig().limits.altUrlsPerCard).slice(0, socialConfig().limits.maxCandidates);
+  if (yt.failed.length) log(`social: YouTube 未取到：${yt.failed.join('、')}`);
+  if (geek.failed.length) log(`social: 泛极客未取到：${geek.failed.join('、')}`);
   return {
     list: merged,
     dropped,

@@ -1,5 +1,6 @@
 import { politeFetch } from './fetch.ts';
 import { extractHtmlList, mapJsonItems, parseFeed, parseDate, stripHtml } from './parsers.ts';
+import { fetchViaRss2json } from './feed.ts';
 import { digPath, extractRows, type JsonSourceAdapter, type RowsAdapter } from './adapters.ts';
 import { exec, log, nowIso, one, titleKey, urlKey } from './db.ts';
 import { dueSources, type SourceRow } from './sources.ts';
@@ -186,7 +187,17 @@ export async function fetchSource(
     retries: 2,
   });
   if (res.notModified) return { items: [], notModified: true };
-  if (!res.ok) return { items: [], error: res.error ?? `HTTP ${res.status}` };
+  // 直连失败（IGN FeedBurner 的 403、itch.io 的 429、超时）时，RSS 源经 rss2json 兜底再取一次。
+  // 2026-12-15 实测：GitHub runner 上两路直连接连被拒，而 rss2json 返回 200。
+  let fallbackItems: ReturnType<typeof parseFeed> | null = null;
+  if (!res.ok && src.type === 'rss') {
+    const fb = await fetchViaRss2json(src.url);
+    if (fb.length) {
+      fallbackItems = fb;
+      log(`  ↳ ${src.name}: 直连 HTTP ${res.status}，经 rss2json 代理取回 ${fb.length} 条`);
+    }
+  }
+  if (!res.ok && !fallbackItems) return { items: [], error: res.error ?? `HTTP ${res.status}` };
 
   const items: RawItem[] = [];
   // region 决定语言：繁中站（巴哈姆特）按中文处理、不触发翻译；日文站要过翻译。
@@ -194,7 +205,7 @@ export async function fetchSource(
   const lang: RawItem['lang'] = REGION_LANG[src.region] ?? 'en';
 
   if (src.type === 'rss') {
-    for (const it of parseFeed(res.body, src.url)) items.push({ sourceId: src.id, ...it, lang });
+    for (const it of fallbackItems ?? parseFeed(res.body, src.url)) items.push({ sourceId: src.id, ...it, lang });
   } else if (src.type === 'json') {
     const a = adapter as unknown as JsonSourceAdapter;
     let root: unknown;

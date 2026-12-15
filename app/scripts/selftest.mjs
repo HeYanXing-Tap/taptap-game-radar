@@ -778,6 +778,32 @@ console.log('\n[22] 限流重试 / 解析补强');
   ok('description 没图时从 content:encoded 抽封面（IGN 换源）', it?.image === 'https://assets-prd.ignimgs.com/a.jpg', String(it?.image));
 }
 
+console.log('\n[23] rss2json 兜底');
+{
+  const { rss2jsonToItems } = await import('../src/feed.ts');
+  const body = JSON.stringify({
+    status: 'ok',
+    items: [
+      {
+        title: 'A &amp; B',
+        link: 'https://itch.io/games/a',
+        pubDate: '2026-12-15 05:00:00',
+        description: '<p>desc</p>',
+        thumbnail: 'https://img/a.png',
+        enclosure: { link: '' },
+      },
+      { title: 'C', link: 'https://itch.io/games/c', pubDate: 'Tue, 15 Dec 2026 06:00:00 +0000', content: 'body', enclosure: { link: 'https://img/c.jpg' } },
+      { title: 'no link', link: '' },
+    ],
+  });
+  const items = rss2jsonToItems(body);
+  ok('rss2json：解析出条目并跳过无链接的', items.length === 2, `n=${items.length}`);
+  ok('rss2json：pubDate 转成 ISO（UTC）', items[0]?.publishedAt === '2026-12-15T05:00:00Z', String(items[0]?.publishedAt));
+  ok('rss2json：优先取 thumbnail，缺了用 enclosure', items[0]?.image === 'https://img/a.png' && items[1]?.image === 'https://img/c.jpg');
+  ok('rss2json：标题去实体、摘要去标签', items[0]?.title === 'A & B' && items[0]?.summary === 'desc', `${items[0]?.title} / ${items[0]?.summary}`);
+  ok('rss2json：非 ok 响应返回空数组', rss2jsonToItems('{"status":"error"}').length === 0 && rss2jsonToItems('not json').length === 0);
+}
+
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);
 process.exit(fail === 0 ? 0 : 1);
