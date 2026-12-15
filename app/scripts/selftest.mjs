@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
+import { biliLine } from '../src/heat.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -145,6 +146,17 @@ ok('整串连写也算', titleMatches(matchAnchors('Ricochet: Moonlit Gardens'),
 ok('中文副标题命中任一段即可', titleMatches(matchAnchors('全军出鸡：鸡械绿洲自走棋'), '全军出鸡 试玩'));
 ok('冠词不参与判定', matchAnchors('The Clues').length === 1);
 
+console.log('\n[9b] B站单条爆款（首爆视频少，一条高播放也算）');
+{
+  const one = (plays, title = '某新作实机首曝宣传片') => ({
+    totalPlays: plays, vids: 1, days: 14, medianPlays: plays,
+    top: [{ title, plays, url: 'https://www.bilibili.com/video/BV1x', author: '某UP' }],
+  });
+  ok('单条 30 万以上保留', /1 条相关视频/.test(biliLine(one(500_000), '某新作')));
+  ok('单条 30 万以下仍当没有', biliLine(one(100_000), '某新作') === '');
+  ok('标题对不上游戏名 → 不算单条爆款', biliLine(one(500_000, '完全无关的视频'), '某新作') === '');
+}
+
 console.log('\n[抢跑准入] 主路 / 窄口 / Steam 硬指标');
 {
   const base = {
@@ -163,6 +175,13 @@ console.log('\n[抢跑准入] 主路 / 窄口 / Steam 硬指标');
   ok('窄口：3 条 + 垂媒也进抢跑', narrow?.stage === 'upcoming');
   ok('主路仍需中位数 1 万且 2 条', poolOf({ ...base, role: 'platform', source_name: 'Steam 商店',
     facts: base.facts + '｜外部事实：B站近 14 天 3 条相关视频' }) === null);
+  const solo = '｜外部事实：B站近 14 天 4 条相关视频，播放中位数 0.2 万；最高《某新作实机首曝宣传片》50.5 万播放';
+  ok('单条爆款（最高 50.5 万）也进抢跑', poolOf({ ...base, role: 'platform', source_name: 'Steam 商店',
+    facts: base.facts + solo })?.stage === 'upcoming');
+  ok('单条爆款给热度加分（中位数 0.2 万不再把热度打成 0）',
+    (poolOf({ ...base, facts: base.facts + solo })?.stage_score ?? 0) > 80);
+  ok('最高 20 万不算单条爆款', poolOf({ ...base, role: 'platform', source_name: 'Steam 商店',
+    facts: base.facts + '｜外部事实：B站近 14 天 4 条相关视频，播放中位数 0.2 万；最高《某新作》20 万播放' }) === null);
   // AI 判语明确否定的，不论数据多好都不进池（12-11 抢跑 #2/#3 的矛盾）
   const hyped = { ...base, facts: base.facts + '｜Steam 热门即将推出第 18 名' };
   ok('判语「不进入选品队列」→ 有硬指标也不进池', poolOf({ ...hyped,

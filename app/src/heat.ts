@@ -15,6 +15,13 @@ import { log, q } from './db.ts';
 const CACHE_HOURS = 24;
 
 /**
+ * 单条爆款的播放门槛（30 万）。
+ * 首爆初期往往只有一两条视频，用中位数会把「一条 50 万播放」压成 0.2 万；
+ * 只要这条视频够热、标题又确实对得上这款游戏，就值得当成「国内有人看」。
+ */
+const SOLO_HOT_PLAYS = 300_000;
+
+/**
  * 噪声标题：教程、二创工程文件、剪辑素材包、整合包安装教程。
  * 这些视频的播放量属于「工具/素材」需求，不是「游戏被讨论」。
  */
@@ -49,8 +56,9 @@ function relatedOnly(h: BiliHeat, name?: string): BiliHeat {
     // 多词名要求全部命中，单词名要求整词命中
     return multi ? tokens.every((tok) => hit(t, tok)) : hit(t, tokens[0]);
   });
-  // 只有一条相关视频不足以说明「国内有人看」，宁可当没有
-  if (top.length < 2) return { ...h, top: [], totalPlays: 0, vids: 0, medianPlays: 0 };
+  // 只有一条相关视频时：播放量够高（首爆常见）就算；否则不足以说明「国内有人看」，宁可当没有
+  const soloHot = top.length === 1 && (top[0].plays || 0) >= SOLO_HOT_PLAYS;
+  if (top.length < 2 && !soloHot) return { ...h, top: [], totalPlays: 0, vids: 0, medianPlays: 0 };
   if (top.length === h.top.length) {
     return { ...h, top, totalPlays: top.reduce((n, v) => n + (v.plays || 0), 0), vids: top.length, medianPlays: median(top.map((v) => v.plays || 0)) };
   }

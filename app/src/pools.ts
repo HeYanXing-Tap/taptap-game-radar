@@ -131,6 +131,12 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
   const rate = ev.rate ?? null;
   const median = ev.plays ?? 0;
   const vids = biliVids(facts);
+  // 单条最高播放（万）。首爆期往往只有一两条视频，不能只看中位数：
+  // 一条 30 万+ 的播放，跟几条没人看的视频堆出来的中位数完全不是一回事。
+  const topPlay = Number(/最高《.*》\s*([\d.]+)\s*万播放/.exec(facts)?.[1] ?? 0);
+  const soloHot = topPlay >= 30;
+  // 排名打分时的热度值：单条爆款时把最高播放也算进来（否则中位数会把热度打成 0）
+  const heat = soloHot ? Math.max(median, topPlay) : median;
   const sources = e.event_sources ?? 0;
   const age = ageOf(e);
   const upcoming = age == null;
@@ -144,7 +150,7 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
   if (reviews > GAME_HARD.maxReviews) return null;
   if (rate !== null && reviews >= GAME_HARD.minReviewsForRate && rate < GAME_HARD.minRate) return null;
 
-  const bili = logNorm(median, 0.5, 100);
+  const bili = logNorm(heat, 0.5, 100);
   const media = clamp(sources / 3);
   const rateNorm = rate == null ? 0.5 : clamp((rate - 60) / 35);
 
@@ -165,6 +171,7 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
     // 而《叫魂》《全军出鸡》这些正中编辑部 Slack 标杆的作品就卡在这里。
     // 三条并列的准入路，满足任一条即可进抢跑：
     //   主路：国内真有人在聊（中位数 ≥1 万，且至少 2 条，防单条撞词）
+    //        或首爆期的一条爆款（最高单条播放 ≥30 万，标题/作者要跟游戏名对得上才会进事实）
     //   窄口：国内还没热，但垂媒/策展在推，且社区至少 3 条（允许中位数不到 1 万）
     //   硬指标：命中 Steam 官方「热门愿望单 / 热门即将推出」前 100——哪怕国内一条视频都没有
     // 只要这次传了当前全量榜单（hype），它就是权威口径：查不到 = 当前不在榜。
@@ -177,7 +184,7 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
     const hasHype = hypeBest <= 100;
     const vertical = ['media', 'overseas'].includes(String(e.role || ''));
     const curated = hasBacking(e) || vertical;
-    const mainOk = median >= 1 && vids >= 2;
+    const mainOk = (median >= 1 && vids >= 2) || soloHot;
     const narrowOk = vids >= 3 && curated;
     if (!mainOk && !narrowOk && !hasHype) return null;
     // facts 里没有发售日 ≠ 还没上线：也可能是打分时 Steam 没查到（Queen's Domain 那种），
@@ -186,11 +193,11 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
     if (/(?:上线|首发)\s*\d+\s*天/.test(e.stage_label || '')) return null;
     // 但国内热度已经上百万的，是 GTA6 这种不需要我们的东西（大厂自发行/第一方独占），
     // 抢跑池要的是「还没人发现、我们有机会去谈」的作品。
-    if (median >= 100) return null;
+    if (heat >= 100) return null;
     // Steam 榜单名次越高权重越大：#1 → 1.0，#100 → 0.01
     const hypeNorm = hasHype ? clamp(1 - (hypeBest - 1) / 100) : 0;
     const score = poolScore([
-      { w: 40, v: bili, has: median > 0 },
+      { w: 40, v: bili, has: heat > 0 },
       { w: 30, v: hypeNorm, has: hasHype },
       { w: 30, v: curated ? 1 : media, has: curated || sources > 0 },
     ]);
@@ -202,6 +209,7 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
     if (hype.wish) bits.push(`Steam 愿望单第 ${hype.wish} 名`);
     if (hype.coming) bits.push(`Steam 热门即将推出第 ${hype.coming} 名`);
     if (median >= 0.5) bits.push(`B站中位数 ${median} 万播放`);
+    else if (soloHot) bits.push(`B站最高单条 ${topPlay} 万播放`);
     else if (vids > 0) bits.push(`B站 ${vids} 条相关`);
     if (hasBacking(e)) bits.push('策展/垂媒背书');
     else if (vertical) bits.push(`${e.source_name} 在报`);
@@ -227,7 +235,7 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
     // 首发池的底线：要么 Steam 上有 30 条以上评价（说明真有人买），
     // 要么 B 站中位数过 2 万（说明国内已经有人在看）。
     // 两个都没有的，就是「上了但没人发现」，塞进首发池只会占掉名额。
-    if (reviews < 30 && median < 2) return null;
+    if (reviews < 30 && median < 2 && !soloHot) return null;
     // 首发：卖得动没动看日增评价。上限 200/天：500 会把正常首发压到 40 分，
     // 200 既能让日增几百的爆款拿满分，也不至于把「日增 80」的普通新作压成不及格。
     const daily = reviews / Math.max(a, 1);
@@ -287,7 +295,7 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
     // 以前还有一条「有 1 家媒体写 + 好评 ≥85%」的兜底，结果黑马池里全是
     // 「口碑不错但早就凉了」的老游戏——黑马的重点是「正在涨」，不是「曾经好」。
     // 单看 vids 没意义——搜索只取前 5 条，条数容易撞满，所以仍要求中位数。
-    const admitted = (g != null && g >= 1.15) || (median >= 0.5 && vids >= 2);
+    const admitted = (g != null && g >= 1.15) || (median >= 0.5 && vids >= 2) || soloHot;
     const bits = [`上线 ${a} 天`, `评价 ${reviewsKnown ? reviews : '未知'}`];
     if (g != null) bits.push(`7 天涨 ${Math.round((g - 1) * 100)}%`);
     if (vids > 0) bits.push(`B站近 14 天 ${vids} 条`);
