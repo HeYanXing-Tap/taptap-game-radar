@@ -7,6 +7,7 @@ import { toZhTime } from './parsers.ts';
 import { buildPools, type PooledEntry, type PoolStage } from './pools.ts';
 import { displayScore, diversify } from './rank.ts';
 import { rising } from './snapshots.ts';
+import { hypeAll } from './steam.ts';
 
 function today(): string {
   return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -42,8 +43,8 @@ function fmtAxes(axes: Array<{ key: string; score: number; why: string }>): stri
 
 const POOL_SECTIONS: Array<{ key: PoolStage; label: string; note: string }> = [
   { key: 'upcoming', label: '抢跑', note: '还没上线 / 只有 Demo' },
-  { key: 'launch', label: '首发', note: '上线 1–30 天' },
-  { key: 'surge', label: '黑马', note: '上线 31–180 天' },
+  { key: 'launch', label: '首发', note: '上线 1–14 天' },
+  { key: 'surge', label: '黑马', note: '上线 15–180 天' },
 ];
 
 export interface Digest {
@@ -65,9 +66,17 @@ export interface DigestOpts {
 function growthMapAsOf(asOf: number): Map<number, number> {
   const map = new Map<number, number>();
   const day = new Date(asOf).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
-  for (const r of rising({ days: 7, minReviews: 1, limit: 2000, asOfDay: day })) {
+  for (const r of rising({ days: 7, minReviews: 1, limit: 5000, asOfDay: day })) {
     // pools.ts 按「倍数」口径（1.2 = 涨 20%），rising 给的是增量比（0.2），这里补齐
     if (r.appid && Number.isFinite(r.ratio)) map.set(Number(r.appid), 1 + Number(r.ratio));
+  }
+  // 与官网 export 的 growthMap() 同一口径：7 天算不出来的，用跨度 ≥2 天的 3 天涨速补。
+  for (const r of rising({ days: 3, minReviews: 1, limit: 5000, asOfDay: day })) {
+    const id = Number(r.appid);
+    if (!id || map.has(id) || !Number.isFinite(r.ratio)) continue;
+    const span = (Date.parse(r.dayTo) - Date.parse(r.dayFrom)) / 86_400_000;
+    if (span < 2) continue;
+    map.set(id, 1 + Number(r.ratio));
   }
   return map;
 }
@@ -97,8 +106,11 @@ export async function buildDigestAt(
   // --- 重点游戏：三池，各取固定名额 ---
   // 存档里不再是一张「N 条过硬门槛」的平铺榜：抢跑/首发/黑马是三种不同的判断，
   // 混在一起排大小看不出「今天该先打哪个电话」。
-  const gameAll = board('game', { days: 14, limit: 400, onlyPassing: false, asOf });
-  const pools = buildPools(gameAll as PooledEntry[], { growth: growthMapAsOf(asOf) });
+  // 与官网导出完全同一套输入：官网三池 ignoreWindow（作品池不按稿子时间窗切），
+  // 且传入当前全量 Steam 榜单做权威 hype；否则同一天的日报与网站名单会不一致。
+  const gameAll = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true, asOf });
+  const hype = await hypeAll();
+  const pools = buildPools(gameAll as PooledEntry[], { growth: growthMapAsOf(asOf), hype });
 
   const hot = computeHeat(asOf).slice(0, 8);
 
@@ -218,7 +230,12 @@ export async function buildDigestAt(
 
 /** 今天的日报（cron 每次 run 的最后一步）。 */
 export async function buildDigest(dateStr?: string): Promise<Digest> {
-  return buildDigestAt(dateStr ?? today(), { intro: true });
+  // 不传日期 = 今天的定时日报（可以花钱写导读）。
+  // 显式传了日期：按那一天 23:59:59 的视角重建（asOf），且历史日期不再调模型改语气，
+  // 否则 `digest --date=过去` 会用今天的数据覆盖历史、且不可恢复。
+  if (!dateStr) return buildDigestAt(today(), { intro: true });
+  const isToday = dateStr === today();
+  return buildDigestAt(dateStr, { asOf: endOfDay(dateStr), intro: isToday });
 }
 
 /**

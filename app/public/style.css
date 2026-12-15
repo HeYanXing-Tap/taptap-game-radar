@@ -745,14 +745,14 @@ button { font-family: inherit; }
 .wpk { margin-bottom: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
 .wpk-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .wpk-h b { font-size: 15px; }
-.wpk-h span { font-size: 12px; color: var(--muted); flex: 1; }
+.wpk-h span { font-size: 12px; color: var(--mute); flex: 1; }
 .wpk-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
-.wpk-col h4 { font-size: 12px; color: var(--muted); margin: 0 0 6px; font-weight: 600; }
+.wpk-col h4 { font-size: 12px; color: var(--mute); margin: 0 0 6px; font-weight: 600; }
 .wpk-i { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; text-decoration: none; color: var(--ink); font-size: 13px; line-height: 1.45; }
 .wpk-i:hover span { text-decoration: underline; }
 .wpk-i i { font-style: normal; font-variant-numeric: tabular-nums; font-weight: 700; color: var(--accent); flex: 0 0 27px; text-align: right; }
 .wpk-i span { flex: 1; }
-.wpk-i em { font-style: normal; font-size: 11px; color: var(--muted); flex: 0 0 auto; }
+.wpk-i em { font-style: normal; font-size: 11px; color: var(--mute); flex: 0 0 auto; }
 @media (max-width: 640px) { .wpk-cols { grid-template-columns: 1fr; gap: 10px; } .wpk { padding: 10px 12px; } }
 .wk-col { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 6px 0 10px; }
 .wk-head {

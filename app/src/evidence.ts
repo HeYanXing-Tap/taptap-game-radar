@@ -108,7 +108,9 @@ export function evidenceScore(ev: Evidence): number {
 
   const parts = [
     { max: 35, has: rvRaw != null, v: volume },
-    { max: 15, has: rate != null, v: word },
+    // 好评率缺失时 word=7.5（中位）：必须把这项的满分算进分母，否则这个「不奖不罚」的中位
+    // 会平白多出 7.5 分并随可用项重归一化放大（无 rate 的条目曾被白送 7.5）。
+    { max: 15, has: true, v: word },
     { max: 20, has: playsRaw != null, v: bili },
     { max: 15, has: srcRaw != null, v: media },
     { max: 15, has: g != null, v: grow },

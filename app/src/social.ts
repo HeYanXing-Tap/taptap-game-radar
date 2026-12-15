@@ -1278,7 +1278,9 @@ export function exportSocial(maxHours = 48): { counts: Record<string, number>; t
   const counts: Record<string, number> = {};
   let top: SocialEntry[] = [];
   for (const h of [24, 48, 72]) {
-    const entries = capGeekSources(dedupeEntries(rowsToEntries(rows, h)));
+    const entries = capGeekSources(dedupeEntries(rowsToEntries(rows, h))).sort(
+      (a, b) => b.total - a.total || b.decayed - a.decayed,
+    );
     writeJson(`social-${h}.json`, { generated_at: nowIso(), window_hours: h, entries });
     counts[`social-${h}`] = entries.length;
     if (h === 72) top = entries;

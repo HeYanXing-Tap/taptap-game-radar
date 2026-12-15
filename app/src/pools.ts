@@ -167,7 +167,12 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
     //   主路：国内真有人在聊（中位数 ≥1 万，且至少 2 条，防单条撞词）
     //   窄口：国内还没热，但垂媒/策展在推，且社区至少 3 条（允许中位数不到 1 万）
     //   硬指标：命中 Steam 官方「热门愿望单 / 热门即将推出」前 100——哪怕国内一条视频都没有
-    const hype = (e.appid != null ? input.hype?.get(String(e.appid)) : undefined) ?? hypeOf(facts);
+    // 只要这次传了当前全量榜单（hype），它就是权威口径：查不到 = 当前不在榜。
+    // 只有完全没传（历史回放）才允许读 facts 里的旧名次。
+    const hypeProvided = input.hype != null;
+    const hype =
+      (e.appid != null ? input.hype?.get(String(e.appid)) : undefined) ??
+      (hypeProvided ? { wish: null, coming: null } : hypeOf(facts));
     const hypeBest = Math.min(hype.wish ?? 999, hype.coming ?? 999);
     const hasHype = hypeBest <= 100;
     const vertical = ['media', 'overseas'].includes(String(e.role || ''));

@@ -629,6 +629,9 @@ console.log('\n[发布门禁] 缺文件 / 空数据 / 坏 JSON 都必须被挡�
     'data/topic-14.json': { radar: 'topic', days: 14, entries: [{ id: 1 }] },
     'data/archive-weekly.json': [{ key: 'w1', label: '第 1 周' }],
     'data/social-72.json': { win: 72, entries: [] },
+    'data/social-24.json': { win: 24, entries: [] },
+    'data/social-48.json': { win: 48, entries: [] },
+    'data/weekly-picks.json': { topics: [], games: [] },
   };
   const dGood = mk(good);
   ok('齐全的发布目录 → 通过', checkPublish(dGood).length === 0, checkPublish(dGood).join('; '));

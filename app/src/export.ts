@@ -399,7 +399,9 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
         // 池子里的卡片也可能没图（Steam 没查到的独游、只有 B 站视频的），同样兜一层。
         await fillMissingCovers(pools.all.concat(pools.watch), { max: 10 });
         for (const e of pools.all) {
-          const k = (e.game_key || e.games?.[0] || '').trim();
+          // 与 pools.ts 的创意新游去重同一把尺：normName 去掉副标题/空格/繁简后再比，
+          // 否则「《X》」「X：副标题」两套写法会绕过 takenNames。
+          const k = normName(e);
           if (k) takenNames.add(k);
           if (e.appid) takenAppids.add(String(e.appid));
         }

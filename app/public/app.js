@@ -212,6 +212,38 @@ function flagsClear(kind) {
   localStorage.setItem(FLAG_KEY, JSON.stringify(f));
 }
 
+/**
+ * 收藏的「快照」：条目会滚出时间窗、被大厂/热度等筛选踢掉，但收藏不该因此消失。
+ * 键 `${radar}:${item_id}`，值就是标星当时的整条数据（统计数、摘要、链接都在）。
+ * 计数仍以 FLAG_KEY 的 star 为准，这里只负责「跨窗找回」与「复制收藏」。
+ */
+const STAR_KEY = 'radar.stars.v1';
+function starsAll() {
+  try { return JSON.parse(localStorage.getItem(STAR_KEY) || '{}'); } catch { return {}; }
+}
+function starRemember(radar, item) {
+  if (!item || !item.item_id) return;
+  const all = starsAll();
+  all[`${radar}:${item.item_id}`] = item;
+  try { localStorage.setItem(STAR_KEY, JSON.stringify(all)); } catch {}
+}
+function starForget(radar, id) {
+  const all = starsAll();
+  delete all[`${radar}:${id}`];
+  try { localStorage.setItem(STAR_KEY, JSON.stringify(all)); } catch {}
+}
+function starExtras(radar, known) {
+  const out = [];
+  const seen = new Set(known.map((e) => String(e.item_id)));
+  for (const [k, item] of Object.entries(starsAll())) {
+    const [r, id] = k.split(':');
+    if (r !== radar || !item || seen.has(String(item.item_id || id))) continue;
+    if (!flagGet('star', item.item_id)) continue;
+    out.push(item);
+  }
+  return out;
+}
+
 async function api(path) {
   let r;
   try {
@@ -465,8 +497,23 @@ async function copyFavorites() {
     getBoard('topic', state.days, state.all).catch(() => null),
     getBoard('game', state.days, state.all).catch(() => null),
   ]);
-  const ts = (tb?.entries || []).filter((e) => flagGet('star', e.item_id)).sort((a, b) => (b.total ?? 0) - (a.total ?? 0));
-  const gs = (gb?.entries || []).filter((e) => flagGet('star', e.item_id));
+  // 当前窗口里有就取最新字段，滚出去了就用标星时的快照（见 STAR_KEY 注释）。
+  const tmap = new Map((tb?.entries || []).map((e) => [String(e.item_id), e]));
+  const gmap = new Map((gb?.entries || []).map((e) => [String(e.item_id), e]));
+  const snaps = Object.entries(starsAll());
+  const ts = [];
+  const gs = [];
+  for (const [k, snap] of snaps) {
+    if (!snap || !flagGet('star', snap.item_id)) continue;
+    const [radar] = k.split(':');
+    if (radar === 'topic') ts.push(tmap.get(String(snap.item_id)) || snap);
+    else if (radar === 'game') gs.push(gmap.get(String(snap.item_id)) || snap);
+  }
+  // 兼容没有快照的老收藏：窗口里标过星的也收进来（按 id 去重）
+  const have = new Set([...ts.map((e) => String(e.item_id)), ...gs.map((e) => String(e.item_id))]);
+  for (const e of tb?.entries || []) if (flagGet('star', e.item_id) && !have.has(String(e.item_id))) ts.push(e);
+  for (const e of gb?.entries || []) if (flagGet('star', e.item_id) && !have.has(String(e.item_id))) gs.push(e);
+  ts.sort((a, b) => (b.total ?? 0) - (a.total ?? 0));
   if (!ts.length && !gs.length) { toast('还没有收藏，先点 ☆'); return; }
   const md = [`# 重点新闻收藏 · ${new Date().toLocaleDateString('zh-CN')}`, ''];
   if (ts.length) {
@@ -547,7 +594,7 @@ function card(e, passing, lead, prevSrc, radar, ctx = {}) {
     </div>
     <div class="s${ctx.rank != null ? ' rank' : ''}">${rankText}</div>
     <div class="b">
-      <h3><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(headline)}</a></h3>
+      <h3><a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${esc(headline)}</a></h3>
       ${cleanVerdict(e.verdict) ? `<p class="v">${esc(cleanVerdict(e.verdict))}</p>` : ''}
       <div class="m">
         ${watchTag}${stage}
@@ -622,7 +669,7 @@ function drawerHtml(e, rank) {
       `<div class="dsec" style="padding-bottom:22px"></div>`,
     foot: [
       e.url
-        ? `<a class="dbtn primary" href="${esc(e.url)}" target="_blank" rel="noopener">${isFresh ? '打开原资讯' : '打开原文'}</a>`
+        ? `<a class="dbtn primary" href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${isFresh ? '打开原资讯' : '打开原文'}</a>`
         : '',
       e.appid
         ? `<a class="dbtn" href="https://store.steampowered.com/app/${esc(String(e.appid))}/" target="_blank" rel="noopener">Steam 商店页</a>`
@@ -678,7 +725,7 @@ function mustKnowStrip(rows) {
     const names = String(h.source_names || '').split(' / ').slice(0, 3).join(' / ');
     const lead = showSources ? h.sources : h.heat.toFixed(0);
     // 每家来源数不单独占一列：焦点区靠标题本身排序，数字反而是噪音。
-    return `<a class="mk-row"${h.url ? ` href="${esc(h.url)}" target="_blank" rel="noopener"` : ''}>
+    return `<a class="mk-row"${h.url ? ` href="${esc(safeUrl(h.url))}" target="_blank" rel="noopener"` : ''}>
         <span class="mk-t">${esc(h.title)}</span>
         <span class="mk-m">${esc(names)}${days > 1 ? ` · 已持续 ${days} 天` : ''}</span>
       </a>`;
@@ -717,7 +764,7 @@ function gameFocusStrip(rows) {
     const stageOrNull = /未发售|首发/.test(e.why || '') ? null : stage;
     const meta = [e.total + ' 分', stageOrNull, e.source_name].filter(Boolean).join(' · ');
     const why = e.why ? `<span class="mk-why">${esc(e.why)}</span>` : '';
-    return `<a class="mk-row"${e.url ? ` href="${esc(e.url)}" target="_blank" rel="noopener"` : ''}>
+    return `<a class="mk-row"${e.url ? ` href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener"` : ''}>
         <span class="mk-t">${esc(name)}${e.fresh ? '<span class="mk-new">新</span>' : ''}</span>
         <span class="mk-v">${esc(cleanVerdict(e.verdict))}</span>
         <span class="mk-m">${why}${esc(meta)}</span>
@@ -800,7 +847,7 @@ function gameCard(e, ctx = {}) {
   const footL = e.source_name || '';
 
   return `
-  <article class="gc${ctx.fresh ? ' fresh' : ''}${starred ? ' starred' : ''}${hidden ? ' ishidden' : ''}${e.is_new ? ' isnew' : ''}" data-id="${e.item_id}"${ctx.rank != null ? ` data-rank="${ctx.rank}"` : ''}>
+  <article class="gc${ctx.fresh ? ' fresh' : ''}${starred ? ' starred' : ''}${hidden ? ' ishidden' : ''}${e.is_new ? ' isnew' : ''}" data-id="${e.item_id}"${ctx.rank != null ? ` data-rank="${ctx.rank}"` : ''} tabindex="0" role="button" aria-label="打开详情：${esc(name)}">
     <div class="gcover${img ? '' : ' nocover'}">
       ${img
         ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer"
@@ -811,14 +858,14 @@ function gameCard(e, ctx = {}) {
       ${!img ? '<span class="gnc">NO COVER</span>' : ''}
       ${e.is_new ? '<span class="gnw">今日新增</span>' : ''}
       ${badge ? `<span class="grank">${esc(badge)}</span>` : ''}
-      <a class="gcink" href="${esc(e.url)}" target="_blank" rel="noopener" aria-label="打开原文"></a>
+      <a class="gcink" href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener" aria-label="打开原文"></a>
       <div class="gacts">
         <button class="act star${starred ? ' on' : ''}" data-act="star" data-id="${e.item_id}" title="${starred ? '取消标星' : '标星，待跟进'}">${starred ? '★' : '☆'}</button>
         <button class="act hide" data-act="hide" data-id="${e.item_id}" title="忽略，本地隐藏">×</button>
       </div>
     </div>
     <div class="gbody">
-      <h3><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(name)}</a></h3>
+      <h3><a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${esc(name)}</a></h3>
       ${sum ? `<p class="gsum" title="${esc(sum)}">${esc(sum)}</p>` : ''}
       ${tags.length ? `<div class="gtags">${tags.slice(0, 2).join('')}</div>` : ''}
       <div class="gfoot">
@@ -830,8 +877,13 @@ function gameCard(e, ctx = {}) {
   </article>`;
 }
 
+// 切换时间窗 / Tab 时可能同时存在两轮异步渲染；只让「最后一次发起」的那轮写 DOM。
+// （旧窗口的数据晚到后写进新窗口，是这个页面上最典型的一类脏数据事故。）
+let boardSeq = 0;
 async function renderBoard(radar) {
   const el = $(`#view-${radar}`);
+  const seq = ++boardSeq;
+  const stale = () => seq !== boardSeq || state.view !== radar;
   el.innerHTML = '<div class="empty">载入中…</div>';
   const key = `${radar}-${state.days}-${state.all}`;
   let data = state.cache.get(key);
@@ -839,14 +891,18 @@ async function renderBoard(radar) {
     try {
       data = await getBoard(radar, state.days, state.all);
     } catch (e) {
+      if (stale()) return;
       return failBox(el, e, `board:${radar}`);
     }
+    if (stale()) return;
     state.cache.set(key, data);
   }
   if (!data.entries.filter((e) => state.all || e.pass !== false).length) {
     const st = await getStats().catch(() => null);
+    if (stale()) return;
     const noModel = st && typeof st.scored === 'number' && st.scored === 0;
     const mk0 = radar === 'topic' ? mustKnowStrip(await getMustKnow()) : radar === 'game' ? gameFocusStrip(await getGameFocus()) : '';
+    if (stale()) return;
     el.innerHTML = noModel
       ? mk0 + `<div class="empty">
           <strong>打分层还没跑起来。</strong><br /><br />
@@ -861,6 +917,7 @@ async function renderBoard(radar) {
     return;
   }
   const focusRows = radar === 'game' ? await getGameFocus() : [];
+  if (stale()) return;
   const focusIds = new Set(focusRows.map((r) => r.item_id));
   let list = (state.all ? data.entries : data.entries.filter((e) => e.pass !== false))
     // 选题页：焦点里出现的事，下面不再重复一遍。
@@ -878,6 +935,19 @@ async function renderBoard(radar) {
     if (state.wishOnly) list = list.filter(hypeOf);
     if (state.biliOnly) list = list.filter(biliOf);
     if (state.newOnly) list = list.filter(newOf);
+  }
+  // 「只看收藏」：滚出当前时间窗/被筛选踢掉的收藏，用快照补回来（否则星标数有、列表空）
+  if (state.starOnly) {
+    const extras = starExtras(radar, list)
+      .filter((e) => !flagGet('hide', e.item_id))
+      .filter((e) => matchQuery(e, state.q))
+      .filter((e) => radar !== 'game' || !state.hideMajor || !majorOf(e))
+      .filter((e) => radar !== 'game' || !state.wishOnly || hypeOf(e))
+      .filter((e) => radar !== 'game' || !state.biliOnly || biliOf(e))
+      .filter((e) => radar !== 'game' || !state.newOnly || newOf(e));
+    if (extras.length) {
+      list = list.concat(radar === 'topic' ? sortTopics(extras, state.sort) : extras);
+    }
   }
   // 复制按钮靠 id 回取完整字段（角度、facts、appid 都只在原始条目里）
   for (const e of list) COPY_MAP.set(`${radar}:${e.item_id}`, e);
@@ -910,6 +980,7 @@ async function renderBoard(radar) {
   // 上面摆一遍、下面再摆一遍，只会让人怀疑是不是两份数据。
   const mk = radar === 'topic' ? mustKnowStrip(await getMustKnow()) : '';
   const ris = radar === 'game' ? risingStrip(await getRising()) : '';
+  if (stale()) return;
   const poolHeads = {
     upcoming: { t: '抢跑', d: '未发售' },
     launch: { t: '首发', d: '上线 1–14 天' },
@@ -931,6 +1002,15 @@ async function renderBoard(radar) {
       .filter((e) => !state.newOnly || newOf(e))
       .filter((e) => !state.starOnly || flagGet('star', e.item_id))
       .filter((e) => !flagGet('hide', e.item_id));
+    // 只收藏里滚出去的「创意新游」：快照里 stage 为空或 fresh 的补进这一池
+    if (state.starOnly) {
+      const fseen = new Set(freshList.map((e) => String(e.item_id)));
+      for (const e of list) {
+        if (!e.stage || e.stage === 'fresh') {
+          if (!fseen.has(String(e.item_id))) { freshList.push(e); fseen.add(String(e.item_id)); }
+        }
+      }
+    }
     const byStage = { upcoming: [], launch: [], surge: [] };
     for (const e of list) if (e.stage && byStage[e.stage]) byStage[e.stage].push(e);
     const counts = {
@@ -1039,6 +1119,7 @@ async function renderBoard(radar) {
 
   // 选题页是「一张白纸上的一条清单」，装进白卡片；重点游戏页是一堆白卡片本身，
   // 再套一层白框就是白框套白卡，所以那边直接铺在冷灰底上。
+  if (stale()) return;
   el.innerHTML =
     radar === 'game'
       ? mk + ris + bodyHtml
@@ -1054,7 +1135,7 @@ function md(src) {
   let mdH3 = 0;
   const inline = (s) =>
     esc(s)
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (m, label, url) => safeUrl(url.replace(/&amp;/g, '&')) ? `<a href="${esc(safeUrl(url.replace(/&amp;/g, '&')))}" target="_blank" rel="noopener">${label}</a>` : label)
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/`([^`]+)`/g, '<code>$1</code>');
   for (const raw of lines) {
@@ -1121,14 +1202,14 @@ async function renderArchive() {
              <div class="wg-rel" id="wrel${i}" hidden>${g.related
                .map(
                  (r) =>
-                   `<a class="wg-ri" href="${esc(r.url)}" target="_blank" rel="noopener"><span>${esc(r.title)}</span><em>${esc(r.source)}</em></a>`
+                   `<a class="wg-ri" href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener"><span>${esc(r.title)}</span><em>${esc(r.source)}</em></a>`
                )
                .join('')}</div>`
           : '';
         return `<article class="wg">
           <div class="wg-rank">${i + 1}</div>
           <div class="wg-body">
-            <a class="wg-t" href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.title)}</a>
+            <a class="wg-t" href="${esc(safeUrl(g.url))}" target="_blank" rel="noopener">${esc(g.title)}</a>
             <div class="wg-meta"><b>${g.total}</b> 分 · ${esc(g.source)} · ${esc(relTime(g.published_at))}${
               g.by === 'game' && g.game ? ` · ${esc(g.game)}` : ''
             }</div>
@@ -1218,12 +1299,12 @@ async function renderArchive() {
             <div class="wpk-cols">
               <div class="wpk-col"><h4>值得做的选题</h4>${
                 (picks.topics || [])
-                  .map((t) => `<a class="wpk-i" href="${esc(t.url)}" target="_blank" rel="noopener"><i>${t.total}</i><span>${esc(t.title)}</span></a>`)
+                  .map((t) => `<a class="wpk-i" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener"><i>${t.total}</i><span>${esc(t.title)}</span></a>`)
                   .join('') || '<div class="empty">这一周没有过线的选题</div>'
               }</div>
               <div class="wpk-col"><h4>值得关注的游戏</h4>${
                 (picks.games || [])
-                  .map((g) => `<a class="wpk-i" href="${esc(g.url)}" target="_blank" rel="noopener"><i>${g.score}</i><span>${esc(g.name)}</span><em>${esc(wPool[g.pool] || '')}</em></a>`)
+                  .map((g) => `<a class="wpk-i" href="${esc(safeUrl(g.url))}" target="_blank" rel="noopener"><i>${g.score}</i><span>${esc(g.name)}</span><em>${esc(wPool[g.pool] || '')}</em></a>`)
                   .join('') || '<div class="empty">这一周没有池子出货</div>'
               }</div>
             </div>
@@ -1256,8 +1337,8 @@ async function renderArchive() {
         );
         lines.push('', '### 值得关注的游戏');
         (picks.games || []).forEach((g, i) => lines.push(`${i + 1}. ${g.name}（${wPool[g.pool] || g.pool} · ${g.score} 分）\n   ${g.url}`));
-        await copyText(lines.join('\n'));
-        toast('已复制周报');
+        const ok = await copyText(lines.join('\n'));
+        toast(ok ? '已复制周报' : '复制失败，请手动选择');
       });
     }
     el.querySelectorAll('[data-weeksel]').forEach((sel) =>
@@ -1380,7 +1461,7 @@ function socFiltered(entries) {
     if (state.socHideAaa && e.is_mainstream_aaa) return false;
     if (state.socHideDone && done.has(e.key)) return false;
     if (q) {
-      const hay = `${e.title} ${e.cn_hook} ${e.author} ${e.why} ${e.source}`.toLowerCase();
+      const hay = `${e.title} ${e.cn_hook} ${e.author} ${e.why} ${e.sourceName || e.source}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1404,7 +1485,7 @@ function socCard(e) {
       ? '<span class="soc-kind tr">▶ 预告</span>'
       : '';
   const count = g.length > 1 ? `<span class="soc-count">${g.length} 图</span>` : '';
-  return `<article class="soc-card${done}" data-soc="open" data-key="${esc(e.key)}">
+  return `<article class="soc-card${done}" data-soc="open" data-key="${esc(e.key)}" tabindex="0" role="button" aria-label="打开详情：${esc(e.cn_hook || e.title || '')}">
     <div class="soc-cover">
       ${g[0] ? `<img src="${esc(g[0])}" alt="" loading="eager" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noimg');this.remove()" />` : '<div class="soc-noimg">无图</div>'}
       <span class="soc-points">${Math.round(e.total)}<i>分 · ${Math.round(e.hours_ago)} 小时前</i></span>
@@ -1419,7 +1500,7 @@ function socCard(e) {
       <p class="soc-sub">${esc(e.media_tip || e.why || e.title)}</p>
     </div>
     <div class="soc-foot">
-      <span class="soc-src">${esc(socPlatformName(e.platform))} · ${esc(e.source || e.author || '')}</span>
+      <span class="soc-src">${esc(socPlatformName(e.platform))} · ${esc(e.sourceName || e.author || '')}</span>
       <div class="soc-fbtns">
         <button class="sbtn primary" type="button" data-soc="copy" data-mode="a" data-key="${esc(e.key)}">复制文案</button>
         <a class="sbtn" href="${esc(safeUrl(e.url))}" target="_blank" rel="noreferrer">${e.mediaType === 'video' ? '原片' : '原文'}</a>
@@ -1464,7 +1545,7 @@ function socDrawerHtml(e) {
       <div class="soc-dw-meta">
         ${e.cn_exclusive ? '<span class="soc-cn">国内一手</span>' : ''}
         <span class="soc-bk">${esc(socBucketLabel(e))}</span>
-        <span class="soc-plain">${esc(socPlatformName(e.platform))} · ${esc(e.source || e.author || '')} · ${Math.round(e.total)} 分 · ${Math.round(e.hours_ago)} 小时前</span>
+        <span class="soc-plain">${esc(socPlatformName(e.platform))} · ${esc(e.sourceName || e.author || '')} · ${Math.round(e.total)} 分 · ${Math.round(e.hours_ago)} 小时前</span>
       </div>
       <h3 class="soc-dw-title">${esc(e.cn_hook || e.title)}</h3>
       <p class="soc-dw-sub">${esc(e.title)}</p>
@@ -1850,6 +1931,19 @@ document.addEventListener('keydown', (e) => {
     }
   }
   if (e.target.matches('input, select, textarea')) return;
+  // 键盘也能打开卡片详情（焦点在卡片本身时 Enter / 空格 = 点卡片空白区）
+  if (e.key === 'Enter' || e.key === ' ') {
+    const card = e.target.closest && e.target.closest('.gc, .soc-card, .wgi');
+    if (card && e.target === card) {
+      e.preventDefault();
+      if (card.classList.contains('soc-card')) {
+        if (card.dataset.key) openSocDrawer(card.dataset.key);
+      } else if (card.dataset.id) {
+        openDrawer(card.dataset.id, card.dataset.rank ? Number(card.dataset.rank) : null);
+      }
+      return;
+    }
+  }
   const map = { 1: 'topic', 2: 'game', 3: 'archive', 4: 'sources' };
   if (map[e.key]) switchView(map[e.key]);
 });
@@ -1872,7 +1966,13 @@ document.addEventListener('click', async (e) => {
     const kind = act.dataset.act;
     if (kind === 'star' || kind === 'hide') {
       const id = Number(act.dataset.id);
-      flagToggle(kind, id);
+      const on = flagToggle(kind, id);
+      if (kind === 'star') {
+        const radar = state.view === 'topic' || state.view === 'game' ? state.view : '';
+        const item = radar ? COPY_MAP.get(`${radar}:${id}`) : null;
+        if (on && radar && item) starRemember(radar, item);
+        else if (!on && radar) starForget(radar, id);
+      }
       if (kind === 'hide') updateHideBadge();
       Promise.resolve(RENDER[state.view]()).then(refreshStarCount);
       return;

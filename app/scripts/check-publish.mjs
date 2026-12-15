@@ -42,6 +42,21 @@ const DATA_FILES = [
     check: (j) => j && Array.isArray(j.entries),
     hint: '缺少 entries 数组（推特素材结构不对）',
   },
+  {
+    path: 'data/social-24.json',
+    check: (j) => j && Array.isArray(j.entries),
+    hint: '缺少 entries 数组（social-24 结构不对）',
+  },
+  {
+    path: 'data/social-48.json',
+    check: (j) => j && Array.isArray(j.entries),
+    hint: '缺少 entries 数组（social-48 结构不对）',
+  },
+  {
+    path: 'data/weekly-picks.json',
+    check: (j) => j && Array.isArray(j.topics) && Array.isArray(j.games),
+    hint: '缺少 topics/games 数组（本周精选没有产出）',
+  },
 ];
 
 /**

@@ -62,23 +62,9 @@ export async function scorePending(
   }
   const limit = opts.limit ?? 60;
   const days = opts.days ?? 3;
-  const since = new Date(Date.now() - days * 86_400_000).toISOString();
 
-  if (opts.redo) {
-    const n = q<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM scores WHERE radar = ?
-         AND item_id IN (SELECT id FROM items WHERE COALESCE(published_at, fetched_at) >= ?)`,
-      opts.radar,
-      since
-    )[0]?.n ?? 0;
-    exec(
-      `DELETE FROM scores WHERE radar = ?
-         AND item_id IN (SELECT id FROM items WHERE COALESCE(published_at, fetched_at) >= ?)`,
-      opts.radar,
-      since
-    );
-    log(`[${opts.radar}] 重打：已清掉 ${n} 条旧分`);
-  }
+  // 注意：redo 的旧分清理由「真正会重打的那批行」决定，绝不先按时间窗整窗删——
+  // 那样没排进 limit / 被预筛挡下的条目会直接丢分，从看板、导出和日报里消失。
 
   // 默认只细评预筛过线的；没有预筛记录的老数据也放进来（首次接入时不会漏）
   // --ids：定向重打指定条目（补历史文案、验收样本）。这时不看时间窗、不看分数是否存在，
@@ -100,7 +86,7 @@ export async function scorePending(
      WHERE ${
        ids
          ? idFilter
-         : `sc.id IS NULL AND i.is_dup = 0
+         : `${opts.redo ? '1 = 1' : 'sc.id IS NULL'} AND i.is_dup = 0
        -- 重点游戏：媒体稿回看 7 天（旧稿没有行动价值），Steam 商店页留 21 天——
        -- 库存里还压着没评的发现层条目，窗口太窄它们永远排不到队。
        AND (
@@ -131,6 +117,13 @@ export async function scorePending(
         ]),
     ids ? ids.length : limit
   );
+
+  // 只清本次真会重打的行（limit 之后、且预筛过滤前）= 只覆盖、不丢失。
+  if (opts.redo && rows.length) {
+    const marks = rows.map(() => '?').join(',');
+    exec(`DELETE FROM scores WHERE radar = ? AND item_id IN (${marks})`, opts.radar, ...rows.map((r) => r.sid));
+    log(`[${opts.radar}] 重打：清掉 ${rows.length} 条旧分（仅本次将重打的条目）`);
+  }
 
   let scored = 0;
   let failed = 0;
@@ -223,11 +216,14 @@ export async function scorePending(
         // 重打分/定向重打时，Steam 榜单那一段有可能这次没拿到（接口抽风或被限流）。
         // 已有记录里如果有，就补回来——一个「愿望单第 34 名」往往是抢跑池唯一的准入证据，
         // 不能因为一次网络抖动就把作品从池子里踢出去。
+        const prev = q<{ facts: string | null }>(
+          `SELECT facts FROM scores WHERE item_id = ? AND radar = 'game'`,
+          row.sid
+        )[0]?.facts;
+        // 这一次全部查空（facts 为空）时也要回退：直接用上一轮的 facts 兜底，
+        // 否则重打一次遇到抖动，整条作品的事实与领先进池的证据全没了。
+        if (!facts && prev) facts = prev;
         if (facts) {
-          const prev = q<{ facts: string | null }>(
-            `SELECT facts FROM scores WHERE item_id = ? AND radar = 'game'`,
-            row.sid
-          )[0]?.facts;
           if (prev) {
             const prevSteam = prev.split('｜').filter((x) => /Steam 页面为《|Steam 未检索到/.test(x));
             const lostSteam = !/Steam 页面为《/.test(facts) && /Steam 页面为《/.test(prev);
@@ -239,11 +235,8 @@ export async function scorePending(
                 .concat(prevSteam)
                 .join('｜');
             }
-            for (const seg of prev.split('｜')) {
-              if (/^Steam (?:愿望单|热门即将推出)第 \d+ 名$/.test(seg.trim()) && !facts.includes(seg.trim())) {
-                facts += `｜${seg.trim()}`;
-              }
-            }
+            // 旧的 Steam 榜单名次不再补回：榜单每天重算，这一轮查不到就代表当前不在榜，
+            // 把上一轮的名次贴回来会让掉榜作品继续享受「官方在推」的准入与权重。
           }
         }
       }
