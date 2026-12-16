@@ -95,6 +95,30 @@
       },
       "adapter": {},
       "note": "2026-12-15 复测：直连 .rss 仍 404/403，但走 rss2json 兜底 200，可拿 r/Games 热帖（约 25 条，含标题+媒体图）。已恢复启用，直连失败自动回退 rss2json。旧记录：2026-11-26 停用（无登录访问关闭）。"
+    },
+    {
+      "id": "bilibili-devlog",
+      "name": "B站 技术开发记录",
+      "role": "community",
+      "region": "cn",
+      "type": "bili",
+      "url": "https://api.bilibili.com/x/web-interface/wbi/search/type",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 240,
+      "headers": {},
+      "adapter": {
+        "keywords": [
+          "开发记录",
+          "游戏开发日志"
+        ],
+        "days": 5,
+        "perKeyword": 8,
+        "minPlays": 50000,
+        "minDurationSec": 60,
+        "maxItems": 12
+      },
+      "note": "补「个人开发者的技术展示」：如虹汐哥《开发记录/隔空互动游戏角色》（BV1aWUAzPEwT，85.5 万播放，66 秒）——全站热门/游戏分区热门没上，标题没有官方预告词，原有 13 个选题矿关键词也搜不到。实测「开发记录」近 5 天 5 条、≥5 万播放只有这一条；时长下限放到 60 秒（技术 Demo 常是短视频），播放门槛仍 5 万。tier 2。"
     }
   ]
 }

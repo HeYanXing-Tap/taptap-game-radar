@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-15T06:13:02.540Z",
+  "updatedAt": "2026-12-16T10:20:55.584Z",
   "note": "信源配置。改这里不用改代码。tier 3=一手官方，2=准一手，1=二手聚合。格式说明见 docs/sources.md",
   "sources": [
     {
@@ -478,6 +478,30 @@
         "image": "<img[^>]*src=\"([^\"]+)\""
       },
       "note": "站内 RSS 已废（/rss/ 403、/rss.xml 404、/rss.aspx 404），只能扒 /news/。单页能出 176~178 条（页面把「今日推荐/单机电玩/NS/手游/网游/业界/硬件/科技」多个 tab 全部预渲染，li 结构一致），时间到分，是本组单次产出最大的源。⚠ 因为 tab 混排，结果【不是】时间倒序，入库/展示前必须按 publishedAt 重排。评论区是畅言（cy_comment + data-sid）JS 异步注入，HTML 里只有空 div，抓不到热度。分页走 contentpaging 的 PageList() JS，没有干净的 ?page= 入口，靠单页量即可。"
+    },
+    {
+      "id": "bilibili-devlog",
+      "name": "B站 技术开发记录",
+      "role": "community",
+      "region": "cn",
+      "type": "bili",
+      "url": "https://api.bilibili.com/x/web-interface/wbi/search/type",
+      "tier": 2,
+      "enabled": true,
+      "intervalMin": 240,
+      "headers": {},
+      "adapter": {
+        "keywords": [
+          "开发记录",
+          "游戏开发日志"
+        ],
+        "days": 5,
+        "perKeyword": 8,
+        "minPlays": 50000,
+        "minDurationSec": 60,
+        "maxItems": 12
+      },
+      "note": "补「个人开发者的技术展示」：如虹汐哥《开发记录/隔空互动游戏角色》（BV1aWUAzPEwT，85.5 万播放，66 秒）——全站热门/游戏分区热门没上，标题没有官方预告词，原有 13 个选题矿关键词也搜不到。实测「开发记录」近 5 天 5 条、≥5 万播放只有这一条；时长下限放到 60 秒（技术 Demo 常是短视频），播放门槛仍 5 万。tier 2。"
     },
     {
       "id": "bilibili-niche",
