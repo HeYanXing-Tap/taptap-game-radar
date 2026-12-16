@@ -398,8 +398,8 @@ npm run calibrate                            # 输出 AUC 最高的 3 组权重
 - **名单从哪来**：一张飞书多维表格（`app/config/notify.json` 里配 `base_token` / `table_id` / 字段名）。表里每人一行：`姓名`、`邮箱`、`选题`、`重点游戏`、`推特素材`、`启用`（复选框）。只有 `启用=true` 且至少勾了一个栏目的人会收到。
 - **发什么**：`topic-1.json`（近 24h 选题 Top5）、`game-14.json`（抢跑/首发/黑马/创意新游各取前 2，共 6 条）、`social-48.json`（推特素材 Top5）。空栏目不发。
 - **怎么跑**：`.github/workflows/daily.yml` 的「飞书订阅早报（notify）」步骤，导出之后、清理之前；失败不拖垮数据轮次（`continue-on-error`），下次重跑继续。
-- **要配的 secret**：GitHub → Settings → Secrets → `FEISHU_APP_SECRET`（飞书应用的 App Secret）。`app_id` 在 `app/config/notify.json` 里。飞书应用需要 `im:message:send_as_bot` 权限、机器人能力开启、可用范围覆盖订阅人。
-- **状态存哪**：`radar.db` 里的 `notify_log`（每人每条内容）和 `notify_daily`（每人每天一条）。这俩表跟库一起进 Actions 缓存，所以跨轮次、跨生效。
+- **要配的 secret**（GitHub → Settings → Secrets）：`FEISHU_APP_SECRET`（飞书应用的 App Secret）、`FEISHU_APP_ID`、`FEISHU_BASE_TOKEN`、`FEISHU_TABLE_ID`、`NOTIFY_SALT`（去重键哈希用的随机盐，如 `openssl rand -hex 16`）。飞书应用需要 `im:message:send_as_bot` 权限、机器人能力开启、可用范围覆盖订阅人。
+- **状态存哪**：`radar.db` 里的 `notify_log`（每人每条内容）和 `notify_daily`（每人每天一条）。这俩表跟库一起进 Actions 缓存，所以跨轮次、跨生效。**`email` 列存的是 `emailKey(email)` 带盐哈希**（不是明文邮箱），所以仓库、Actions 日志、artifact、缓存里都没有个人信息；订阅名单只存在飞书多维表格里。日志打印走 `maskEmail()`。
 - **本地调试**：
   ```bash
   node src/cli.ts notify --dry                              # 只打印谁会收到什么，不发

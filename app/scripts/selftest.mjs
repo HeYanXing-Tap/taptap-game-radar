@@ -848,9 +848,17 @@ console.log('\n[24] 飞书订阅推送 notify');
   process.env.FEISHU_APP_ID ||= 'cli_selftest_placeholder';
   process.env.FEISHU_BASE_TOKEN ||= 'bascn_selftest_placeholder';
   process.env.FEISHU_TABLE_ID ||= 'tbl_selftest_placeholder';
+  process.env.NOTIFY_SALT ||= 'selftest-salt-placeholder';
   const cfg = n.loadNotifyConfig();
   ok('notify：配置读取到订阅表 / 站点地址', cfg.base_token.length > 10 && cfg.table_id.startsWith('tbl') && cfg.site_url.includes('game-radar'), `${cfg.table_id} ${cfg.site_url}`);
   ok('notify：日志里的邮箱脱敏', n.maskEmail('alice@example.com') === 'a***@example.com' && n.maskEmail('a@b.c') === 'a***@b.c' && n.maskEmail('bad') === '***');
+  ok('notify：去重键是带盐哈希(40位十六进制)、不含邮箱原文', /^[0-9a-f]{40}$/.test(n.emailKey('Alice@Example.com', 's1')) && n.emailKey('alice@example.com', 's1') === n.emailKey('Alice@Example.com', 's1') && n.emailKey('alice@example.com', 's1') !== n.emailKey('alice@example.com', 's2') && !n.emailKey('alice@example.com', 's1').includes('@'), n.emailKey('alice@example.com', 's1'));
+  {
+    const dbmod = await import('../src/db.ts');
+    dbmod.exec("INSERT OR REPLACE INTO notify_daily (email, date, sent_at, message_id) VALUES ('legacy@example.com', '2099-01-01', 'x', NULL)");
+    n.purgeLegacyNotifyKeys();
+    ok('notify：旧的明文邮箱去重记录会被清掉', Number(dbmod.one("SELECT COUNT(*) AS n FROM notify_daily WHERE email = 'legacy@example.com'").n) === 0);
+  }
   ok('notify：北京时间日期格式', /^\d{4}-\d{2}-\d{2}$/.test(n.todayCst()) && n.todayCst(new Date('2026-12-16T16:30:00Z')) === '2026-12-17', n.todayCst(new Date('2026-12-16T16:30:00Z')));
 
   const recs = [
@@ -917,6 +925,22 @@ console.log('\n[24] 飞书订阅推送 notify');
   ok('notify：runNotify --dry 不发送、统计正确', res.sent === 1 && res.failed === 0 && res.dry === true && res.skipped === 0, JSON.stringify({ sent: res.sent, failed: res.failed, skipped: res.skipped }));
   const res2 = await n.runNotify({ dry: true, dataDir: dir, subs: [{ name: '停用', email: 'notify-selftest-off@example.com', enabled: false, topic: true, game: true, social: true }], log: () => {} });
   ok('notify：停用的人被跳过', res2.sent === 0 && res2.skipped === 1);
+}
+
+console.log('\n[25] 仓库个人信息自检');
+{
+  // 公开仓库里不能出现个人邮箱；占位邮箱和 GitHub 机器人邮箱除外
+  let emails = '';
+  try {
+    emails = execFileSync('git', ['-C', join(process.cwd(), '..'), 'grep', '-hIoE', '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}', '--', '.'], { encoding: 'utf8' });
+  } catch (e) {
+    emails = e?.stdout ? String(e.stdout) : '';
+  }
+  const allow = /@(example\.com|example\.org|users\.noreply\.github\.com|company\.com)$/i;
+  // git@github.com 是 SSH 地址、a@b.com 是文档占位串，都不算个人信息
+  const placeholder = new Set(['git@github.com', 'a@b.com', 'a@b.c']);
+  const bad = [...new Set(emails.split('\n').map((x) => x.trim()).filter(Boolean))].filter((x) => !allow.test(x) && !placeholder.has(x));
+  ok('仓库跟踪文件里没有个人邮箱', bad.length === 0, bad.slice(0, 5).join(', '));
 }
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail

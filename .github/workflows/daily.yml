@@ -205,9 +205,11 @@ jobs:
         working-directory: app
         env:
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
-          FEISHU_APP_ID: ${{ vars.FEISHU_APP_ID }}
-          FEISHU_BASE_TOKEN: ${{ vars.FEISHU_BASE_TOKEN }}
-          FEISHU_TABLE_ID: ${{ vars.FEISHU_TABLE_ID }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_BASE_TOKEN: ${{ secrets.FEISHU_BASE_TOKEN }}
+          FEISHU_TABLE_ID: ${{ secrets.FEISHU_TABLE_ID }}
+          # 去重记录只存带盐哈希（notify_log/notify_daily），明文邮箱不进缓存
+          NOTIFY_SALT: ${{ secrets.NOTIFY_SALT }}
         run: node --disable-warning=ExperimentalWarning src/cli.ts notify
 
       - name: 清理过期条目（控制库体积）

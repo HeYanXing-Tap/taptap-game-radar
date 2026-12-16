@@ -5,15 +5,17 @@
  * 把「还没给他发过」的新内容拼成一张卡片，用飞书应用机器人私信（按邮箱）送出。
  *
  * 状态记在 radar.db（随 Actions 缓存一起保存）：
- *   notify_log(email, module, item_key, sent_at)   每条内容对每个人只发一次
- *   notify_daily(email, date, sent_at, message_id) 每人每天最多一条早报
+ *   notify_log(key, module, item_key, sent_at)   每条内容对每个人只发一次
+ *   notify_daily(key, date, sent_at, message_id) 每人每天最多一条早报
+ * 注意：库里的 email 列存的是「带盐哈希」emailKey(email)，不是明文邮箱。
+ * 盐在 NOTIFY_SALT（GitHub Secret / 本地 .env）；这样缓存和 artifact 里没有个人信息。
  *
  * 用法：
  *   node src/cli.ts notify --dry                 只打印谁会收到什么，不发送
  *   node src/cli.ts notify --test --to=a@b.com   给某个人发一条 TEST 样张（不写发送记录）
  *   node src/cli.ts notify                      每天早报后正常跑（由 daily.yml 调用）
  */
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,6 +140,23 @@ export function maskEmail(email: string): string {
   const at = s.indexOf('@');
   if (at <= 0) return s ? '***' : '';
   return `${s.slice(0, 1)}***@${s.slice(at + 1)}`;
+}
+
+/**
+ * 去重键：带盐哈希，写进 radar.db 的只有这个，不是邮箱。
+ * 盐缺失直接报错——宁可不发，也不把明文邮箱落库。
+ */
+export function emailKey(email: string, salt = process.env.NOTIFY_SALT || ''): string {
+  const e = String(email ?? '').trim().toLowerCase();
+  if (!salt) throw new Error('缺少 NOTIFY_SALT：去重键哈希用的盐，本地放 .env，线上放 GitHub Secrets');
+  return createHmac('sha256', salt).update(e).digest('hex').slice(0, 40);
+}
+
+/** 旧版本把明文邮箱当键用过：凡是键不是 40 位十六进制的行，启动时一并清掉。 */
+export function purgeLegacyNotifyKeys(): void {
+  const keep = `(length(email) = 40 AND email NOT GLOB '*[^0-9a-f]*')`;
+  exec(`DELETE FROM notify_log WHERE NOT ${keep}`);
+  exec(`DELETE FROM notify_daily WHERE NOT ${keep}`);
 }
 
 /** 卡片 markdown 里的安全文本：去掉会被解析成格式的字符。 */
@@ -474,6 +493,8 @@ export interface RunNotifyOptions {
   dataDir?: string;
   /** 本地测试：直接给订阅者数组，就不从多维表格读（也不要求 secret，除非要真发） */
   subs?: Subscriber[];
+  /** 哈希盐；默认读 NOTIFY_SALT（测试时显式传入） */
+  salt?: string;
   log?: (m: string) => void;
 }
 
@@ -495,6 +516,9 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
   const result: RunNotifyResult = { date, dry: !!opts.dry, test: !!opts.test, subscribers: 0, sent: 0, skipped: 0, failed: 0, details: [] };
 
   ensureNotifyTables();
+  purgeLegacyNotifyKeys();
+  const salt = opts.salt || process.env.NOTIFY_SALT || '';
+  if (!salt) throw new Error('缺少 NOTIFY_SALT：去重键哈希用的盐，本地放 .env，线上放 GitHub Secrets');
 
   const appId = opts.appId || process.env.FEISHU_APP_ID || cfg.app_id;
   const secret = opts.appSecret || process.env.FEISHU_APP_SECRET || '';
@@ -530,14 +554,16 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
       say(`跳过 ${maskEmail(sub.email)}：三个栏目都没勾`);
       continue;
     }
-    if (!opts.force && !opts.test && !opts.dry && dailySent(sub.email, date)) {
+    // 库里只写哈希键，不发/不记明文邮箱
+    const hkey = emailKey(sub.email, salt);
+    if (!opts.force && !opts.test && !opts.dry && dailySent(hkey, date)) {
       result.skipped++;
       continue;
     }
     const sent: Record<ModuleKey, Set<string>> = {
-      topic: sentKeys(sub.email, 'topic'),
-      game: sentKeys(sub.email, 'game'),
-      social: sentKeys(sub.email, 'social'),
+      topic: sentKeys(hkey, 'topic'),
+      game: sentKeys(hkey, 'game'),
+      social: sentKeys(hkey, 'social'),
     };
     const sections = composeSections(sub, data, sent, cfg.limits);
     if (!sections.length) {
@@ -557,8 +583,8 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
     }
 
     try {
-      const mid = await sendCard(cfg.api_base, token, sub.email, card, cardUuid(date, sub.email) + (opts.test ? '-test' : ''));
-      if (!opts.test) recordSent(sub.email, date, sections, mid);
+      const mid = await sendCard(cfg.api_base, token, sub.email, card, cardUuid(date, hkey) + (opts.test ? '-test' : ''));
+      if (!opts.test) recordSent(hkey, date, sections, mid);
       result.sent++;
       say(`${opts.test ? '[test] ' : ''}已发送 ${maskEmail(sub.email)}：${count} 条（${brief}）`);
     } catch (e: any) {
