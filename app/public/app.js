@@ -247,7 +247,9 @@ function starExtras(radar, known) {
 async function api(path) {
   let r;
   try {
-    r = await fetch(path, { cache: 'no-store' });
+    // 静态数据带 ?v= 时间戳（每次发布变），可以让浏览器正常缓存；
+    // 本地 /api/* 是实时数据，仍然 no-store。
+    r = await fetch(path, state.static ? undefined : { cache: 'no-store' });
   } catch (e) {
     console.error(`[radar] 网络请求失败：${path}`, e);
     throw new Error(`网络请求失败：${path}`);
@@ -316,7 +318,9 @@ function wireContrib(repo) {
 
 async function getBoard(radar, days, all) {
   if (state.static) {
-    const d = await api(DATA(`${radar}-${days}`));
+    // 重点游戏按作品池排行，与天数无关：只发布 game-14.json 一份（以前 4 个窗口内容重复）。
+    const file = radar === 'game' ? 'game-14' : `${radar}-${days}`;
+    const d = await api(DATA(file));
     return all ? d : { ...d, entries: d.entries };
   }
   return api(`/api/board?radar=${radar}&days=${days}&limit=40&all=${all ? 1 : 0}`);
@@ -916,14 +920,10 @@ async function renderBoard(radar) {
         </div>`;
     return;
   }
-  const focusRows = radar === 'game' ? await getGameFocus() : [];
-  if (stale()) return;
-  const focusIds = new Set(focusRows.map((r) => r.item_id));
   let list = (state.all ? data.entries : data.entries.filter((e) => e.pass !== false))
     // 选题页：焦点里出现的事，下面不再重复一遍。
     // 重点游戏页不这么做——焦点只是「今天先看这几条」，三池仍然是完整清单，
     // 否则焦点吃掉的东西会让「抢跑 0 款」这种假空缺出现。
-    .filter((e) => radar !== 'topic' || !focusIds.has(e.item_id))
     .filter((e) => !flagGet('hide', e.item_id))
     .filter((e) => !state.starOnly || flagGet('star', e.item_id))
     // 即时搜索：两个雷达共用一套匹配，命中标题/摘要/游戏名/判语/发行商/事实

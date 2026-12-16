@@ -100,6 +100,8 @@ export async function prescreenQueue(
          LEFT JOIN prescreen p ON p.item_id = i.id AND p.radar = ?
          LEFT JOIN scores sc ON sc.item_id = i.id AND sc.radar = ?
          WHERE (p.id IS NULL OR p.related IS NULL) AND i.is_dup = 0
+           -- 已经打过分的条目不再预筛：白筛一遍（12-16 实测 400 条里 126 条是旧分）。
+           AND sc.id IS NULL
            AND COALESCE(i.published_at, i.fetched_at) >= ?
          ORDER BY COALESCE(i.published_at, i.fetched_at) DESC
          LIMIT ?`,

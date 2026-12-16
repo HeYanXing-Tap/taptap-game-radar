@@ -80,6 +80,28 @@ export function coverFileExists(rel: string, dir = COVER_DIR): boolean {
   return existsSync(join(dir, clean));
 }
 
+/**
+ * 只应用已缓存的封面（不联网）。导出用：网络预取在 prefetch-export 里做完，
+ * 这里只把 covers 表里已有、且文件确实在盘上的路径贴回条目。
+ */
+export function applyCachedCovers(entries: Array<{ url?: string | null; image?: string | null }>): number {
+  exec('CREATE TABLE IF NOT EXISTS covers (url TEXT PRIMARY KEY, path TEXT NOT NULL, fetched_at TEXT NOT NULL)');
+  let done = 0;
+  for (const e of entries) {
+    const local = (e.image ?? '').trim();
+    if (local && !local.startsWith('data/covers/')) continue;
+    if (local.startsWith('data/covers/') && coverFileExists(local)) continue;
+    const page = (e.url ?? '').trim();
+    if (!page) continue;
+    const cached = q<{ path: string }>('SELECT path FROM covers WHERE url = ?', page)[0];
+    if (cached && coverFileExists(cached.path)) {
+      e.image = cached.path;
+      done++;
+    }
+  }
+  return done;
+}
+
 export async function fillMissingCovers(
   entries: Array<{ url?: string | null; image?: string | null }>,
   opts: { max?: number } = {},

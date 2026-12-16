@@ -125,8 +125,14 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
   const threshold = THRESHOLDS[radar][(input.tier >= 1 && input.tier <= 3 ? input.tier : 1) as 1 | 2 | 3];
   // 复检两个区间：①贴着门槛（结论会翻）②总分很高（编辑当天真会动手）。
   // 高分区不打第二遍是个漏洞——低分误判只是沉底没人看，高分误判会让人白跑一趟。
-  if (radar === 'topic' && (Math.abs(total - threshold) <= 8 || total >= HIGH_SCORE_RECHECK)) {
-    const second = await chatJson<RawParsed>(user, { system, model, temperature: 0.6, maxTokens: 1600 });
+  // 区间收窄到 ±4：±8 时约 35% 的题要复检，复检只对「结论可能翻」的边界有意义，
+  // ±4 覆盖了绝大多数翻分情况（35% → 22%），另保留高分复检。
+  if (radar === 'topic' && (Math.abs(total - threshold) <= 4 || total >= HIGH_SCORE_RECHECK)) {
+    let second = await chatJson<RawParsed>(user, { system, model, temperature: 0.6, maxTokens: 1600 });
+    // 复检这一遍也会被截断（1600 预算同样可能被推理吃光），失败时给一次 3200 的补考。
+    if (!second || !Array.isArray(second.axes)) {
+      second = await chatJson<RawParsed>(user, { system, model, temperature: 0.6, maxTokens: 3200 });
+    }
     if (second && Array.isArray(second.axes)) {
       const axes2: AxisScore[] = second.axes
         .filter((a) => a && typeof a.key === 'string')

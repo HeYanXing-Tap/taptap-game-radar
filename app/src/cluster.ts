@@ -209,7 +209,7 @@ export async function cluster(onProgress?: (msg: string) => void): Promise<{ mer
     return uni > 0 ? inter / uni : 0;
   };
 
-  for (const it of pending) {
+  const processOne = async (it: (typeof pending)[number]): Promise<void> => {
     const recent = q<EventRow>(
       `SELECT id, title, first_at, last_at FROM events WHERE last_at >= ? ORDER BY last_at DESC LIMIT 400`,
       since
@@ -302,7 +302,23 @@ export async function cluster(onProgress?: (msg: string) => void): Promise<{ mer
       created++;
     }
     onProgress?.(`聚簇 ${merged + created}/${pending.length}`);
-  }
+  };
+
+  // 模型判定是网络等待，逐条串行时大半个聚簇时间都花在等回复。
+  // 4 路并发：DB 写入是同步的（单线程事件循环），不会交错也不会锁库。
+  const CLUSTER_CONCURRENCY = 4;
+  let nextIdx = 0;
+  const workers = Array.from({ length: Math.min(CLUSTER_CONCURRENCY, Math.max(1, pending.length)) }, async () => {
+    while (nextIdx < pending.length) {
+      const it = pending[nextIdx++];
+      try {
+        await processOne(it);
+      } catch (e) {
+        log(`聚簇单条失败（跳过）：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  });
+  await Promise.all(workers);
 
   log(`聚簇完成：新事件 ${created}，并入 ${merged}，模型判定 ${judged}`);
 

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { APP_ROOT, GAME_BLOCK_NAMES, isAnnualFranchise } from './config.ts';
 
@@ -7,7 +7,7 @@ import { buildFreshPicks, buildPools, normName, seriesRoots } from './pools.ts';
 import type { FreshSteam, PooledEntry, Pools } from './pools.ts';
 import { appDetails, type HypeHit } from './steam.ts';
 import { growthMap, rising } from './snapshots.ts';
-import { fillMissingCovers } from './covers.ts';
+import { applyCachedCovers, fillMissingCovers } from './covers.ts';
 import { thresholdFor } from './score.ts';
 import { computeHeat } from './cluster.ts';
 import { getDigest, listDigests } from './digest.ts';
@@ -318,7 +318,7 @@ function seenBeforeInRadar(names: string[], publishedAt: string | null): boolean
   return false;
 }
 
-async function buildFreshFromTopics(taken: { names: Set<string>; appids: Set<string> }) {
+function pickFreshFromTopics(taken: { names: Set<string>; appids: Set<string> }) {
   const topics = board('topic', { days: 7, limit: 500, onlyPassing: false });
   const names = new Set<string>();
   for (const e of topics) for (const g of e.games ?? []) names.add(g.trim());
@@ -359,30 +359,87 @@ async function buildFreshFromTopics(taken: { names: Set<string>; appids: Set<str
     seenBefore: seenBeforeInRadar,
   });
 
-  // 创意新游大多还没上架，资讯源也常常不带配图，卡片就会空着一块。
-  // 对已经有 appid 的那几款补一次 appdetails（最多 6 个请求），
-  // 拿到商店页头图和实机截图当封面——新版 CDN 的头图路径带 hash，前端拼不出来。
+  return picks;
+}
+
+/** 创意新游的联网补图：appdetails 头图/截图 + 文章页 og:image 兜底。只在 prefetch-export 里调用。 */
+async function enrichFreshFromNetwork(picks: ReturnType<typeof buildFreshPicks>) {
   for (const f of picks) {
     if (f.image || !f.appid) continue;
     try {
       const d = await appDetails(String(f.appid));
       if (!d) continue;
-      if (d.headerImage) f.image = d.headerImage;
-      if (d.shots?.length) f.shot = d.shots[0];
+      if (d.headerImage) {
+        f.image = d.headerImage;
+        mediaCacheSet(`fresh:${f.appid}:image`, d.headerImage);
+      }
+      if (d.shots?.length) {
+        f.shot = d.shots[0];
+        mediaCacheSet(`fresh:${f.appid}:shot`, d.shots[0]);
+      }
     } catch {
       /* 补图失败不影响入池 */
     }
   }
-
-  // Steam 还没有商店页的那几款（今天这种「刚公布」的稿子），文章页其实是有图的，
-  // 但日文 RSS 不带 enclosure。这里退回 og:image，并且下载到 data/covers 自己托管——
-  // 4Gamer / Automaton 都防盗链，热链过来照样是空白。
   await fillMissingCovers(picks, { max: 8 });
-  return picks;
+}
+
+/** 导出时：把预取阶段抓到的图从缓存贴回条目（appdetails 头图在 media_cache，og:image 在 covers 表）。 */
+function enrichFreshFromCache(picks: ReturnType<typeof buildFreshPicks>) {
+  for (const f of picks) {
+    if (f.image || !f.appid) continue;
+    const img = mediaCacheGet(`fresh:${f.appid}:image`);
+    if (img) f.image = img;
+    const shot = mediaCacheGet(`fresh:${f.appid}:shot`);
+    if (shot && !f.shot) f.shot = shot;
+  }
+  applyCachedCovers(picks);
+}
+
+function mediaCacheGet(key: string): string | null {
+  exec('CREATE TABLE IF NOT EXISTS media_cache (key TEXT PRIMARY KEY, value TEXT, at TEXT)');
+  return q<{ value: string }>('SELECT value FROM media_cache WHERE key = ?', key)[0]?.value ?? null;
+}
+
+function mediaCacheSet(key: string, value: string): void {
+  exec('CREATE TABLE IF NOT EXISTS media_cache (key TEXT PRIMARY KEY, value TEXT, at TEXT)');
+  exec('INSERT OR REPLACE INTO media_cache (key, value, at) VALUES (?, ?, ?)', key, value, new Date().toISOString());
+}
+
+/**
+ * 导出前的联网预取：游戏池封面 + 创意新游头图/封面，结果写进 covers 表与 media_cache。
+ * 导出本身（exportStatic）由此变成纯读：慢/抖动的外网请求都留在这条命令里。
+ */
+export async function prefetchExportMedia(hype?: Map<string, HypeHit>): Promise<number> {
+  const growth = growthMap();
+  const watch = watchAppids();
+  const all = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true });
+  const pools = buildPools(all, { growth, hype }, watch);
+  const covers = await fillMissingCovers(pools.all.concat(pools.watch), { max: 10 });
+  const names = new Set<string>();
+  const appids = new Set<string>();
+  for (const e of pools.all) {
+    const k = normName(e);
+    if (k) names.add(k);
+    if (e.appid) appids.add(String(e.appid));
+  }
+  const picks = pickFreshFromTopics({ names, appids });
+  await enrichFreshFromNetwork(picks);
+  return covers + picks.filter((f) => f.image).length;
 }
 
 export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<string, number>> {
   mkdirSync(OUT, { recursive: true });
+
+  // 清理历史遗留：重点游戏只发 game-14.json 了，旧的多窗口文件如果还在盘上就删掉，
+  // 免得本地/发布目录里留着过期的 game-1/3/7。
+  for (const stale of ['game-1.json', 'game-3.json', 'game-7.json']) {
+    try {
+      unlinkSync(join(OUT, stale));
+    } catch {
+      /* 没有就算了 */
+    }
+  }
 
   const counts: Record<string, number> = {};
 
@@ -397,6 +454,9 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
 
   for (const days of [1, 3, 7, 14]) {
     for (const radar of ['topic', 'game'] as Radar[]) {
+      // 重点游戏按「作品」建池（ignoreWindow），四个窗口内容一模一样、以前白写 4 份（≈1MB）。
+      // 只保留 game-14.json：前端、日报、订阅都只认这一份。选题的 4 个窗口保留。
+      if (radar === 'game' && days !== 14) continue;
       // 导出时把「没过门槛」的也带上，并算好 pass，让网页自己决定收不收。
       // 否则作品队列常常只有两三条，看着像坏了。
       // 重点游戏按「作品」建池：忽略稿子时间窗，否则三个月前写过、但明年才发售的
@@ -413,7 +473,8 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
         const pools = buildPools(all, { growth, hype }, watch);
         markNewPools(pools.all);
         // 池子里的卡片也可能没图（Steam 没查到的独游、只有 B 站视频的），同样兜一层。
-        await fillMissingCovers(pools.all.concat(pools.watch), { max: 10 });
+        // 封面在 prefetch-export 里抓好写进 covers 表；导出这里只做缓存读取，不联网。
+        applyCachedCovers(pools.all.concat(pools.watch));
         for (const e of pools.all) {
           // 与 pools.ts 的创意新游去重同一把尺：normName 去掉副标题/空格/繁简后再比，
           // 否则「《X》」「X：副标题」两套写法会绕过 takenNames。
@@ -460,8 +521,10 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
       }
       // 选题分支不再重排：上面 diversify() 已经把「超额条目顺延到 16 位之后」，
       // 再按 display_score 排一次等于把顺延结果打回原位，限流就白做了。
-      if (radar === 'game' && days === 14) {
-        fresh = await buildFreshFromTopics({ names: takenNames, appids: takenAppids });
+      if (radar === 'game') {
+        // 挑选用纯函数，图片在预取阶段抓好；导出只读缓存，不联网。
+        fresh = pickFreshFromTopics({ names: takenNames, appids: takenAppids });
+        enrichFreshFromCache(fresh);
         // 创意新游也要打「今日新增」：它以前在循环之后单独构建，从没进过 markNewPools，
         // 于是 fresh 池永远没有 is_new，顶部「今日新增 (N)」也漏算这一池。
         markNewPools(fresh);

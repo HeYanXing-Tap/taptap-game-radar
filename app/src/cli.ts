@@ -16,7 +16,7 @@ import { prescreenQueue } from './prescreen.ts';
 import { buildDigest, replayDigests } from './digest.ts';
 import { runSocial } from './social.ts';
 import { runNotify } from './notify.ts';
-import { currentPoolAppids, exportStatic, prune } from './export.ts';
+import { currentPoolAppids, exportStatic, prefetchExportMedia, prune } from './export.ts';
 import { serve } from './server.ts';
 import { closeDb, exec, log, nowIso, q } from './db.ts';
 import { hasLlm } from './config.ts';
@@ -268,9 +268,11 @@ async function main(): Promise<void> {
       const cl = await cluster();
       step('预筛（标题粗排，便宜）');
       // 轻量轮的窗口可以收窄：更早的条目早间全量已经筛过，这里只需要覆盖「今天新抓的」
-      const pt = await prescreenQueue('topic', { days: light ? 1 : 2, limit: light ? 200 : 400 });
+      // 预筛窗口与细评窗口保持一致（topic 3 天、game 7 天）：窗口不一致时，
+      // 预筛没筛到的条目会被细评放行（p.id NULL），既漏筛又烧钱。
+      const pt = await prescreenQueue('topic', { days: 3, limit: light ? 200 : 400 });
       // 重点游戏的预筛窗口要和打分窗口对得上（7 天），否则 4 天前那篇稿子永远进不了细评
-      const pg = await prescreenQueue('game', { days: light ? 2 : 7, limit: light ? 200 : 400 });
+      const pg = await prescreenQueue('game', { days: 7, limit: light ? 200 : 400 });
       step('翻译英文标题');
       const tr = await translatePending({ limit: 300 });
       step('细评（五轴打分，只打过线的）');
@@ -324,6 +326,13 @@ async function main(): Promise<void> {
           ? `前排归并跳过：${r.skipped}`
           : `前排归并完成：候选 ${r.asked} 个事件，合并 ${r.groups} 组 / ${r.merged} 条`
       );
+      return;
+    }
+
+    case 'prefetch-export': {
+      // 导出前的联网预取（封面/新游头图）；export 本身变成纯读缓存。
+      const n = await prefetchExportMedia(await hypeAll());
+      log(`导出素材预取完成：${n} 张封面/头图可用`);
       return;
     }
 

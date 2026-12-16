@@ -44,9 +44,6 @@ const FALLBACK_FILES = [
   'topic-3.json',
   'topic-7.json',
   'topic-14.json',
-  'game-1.json',
-  'game-3.json',
-  'game-7.json',
   'game-14.json',
 ];
 

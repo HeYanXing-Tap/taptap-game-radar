@@ -61,7 +61,9 @@ jobs:
       # 缓存先取到 staging，别直接覆盖 checkout 里的库：
       # 之前出现过「仓库里放了一份完整库播种，却被缓存里的旧库覆盖」的事故。
       - name: 取回上次的数据库（staging）
-        uses: actions/cache@v4
+        # 用 restore 而不是 cache：cache 的 post-job 还会在主 key 未命中时自动存一份，
+        # 下面已经有显式的 save（带 attempt），两边各存一次等于每轮写两份 62MB。
+        uses: actions/cache/restore@v4
         with:
           path: .cache-db/radar.db
           key: radar-db-${{ github.run_id }}
@@ -189,6 +191,12 @@ jobs:
           LLM_MAX_CALLS_PER_RUN: '160'
         run: node --disable-warning=ExperimentalWarning src/cli.ts social --limit=${{ github.event.inputs.rescore == 'true' && '120' || '64' }} ${{ github.event.inputs.rescore == 'true' && '--rescore' || '' }}
 
+      - name: 预取导出素材（封面 / 新游头图）
+        if: env.SOCIAL_ONLY != 'true'
+        working-directory: app
+        timeout-minutes: 10
+        run: node --disable-warning=ExperimentalWarning src/cli.ts prefetch-export
+
       - name: 导出静态数据
         if: env.SOCIAL_ONLY != 'true'
         working-directory: app
@@ -262,7 +270,8 @@ jobs:
       # 数据库只存在 Actions 缓存里，7 天没访问就过期（这次 12-07 缓存没了，
       # 线上凭空多出 10 天断档）。每轮顺手存一份 artifact，留 30 天可追溯、可手工恢复。
       - name: 备份数据库（artifact，留 30 天）
-        if: always() && steps.stage-db.outcome == 'success'
+        # 只在每天早间的全量轮留一份（light/social 的库和缓存里那份基本一样，不用再存）。
+        if: always() && steps.stage-db.outcome == 'success' && env.LIGHT != 'true' && env.SOCIAL_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: radar-db-${{ github.run_id }}

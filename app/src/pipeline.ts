@@ -71,7 +71,7 @@ export async function scorePending(
   // 直接按 id 取，并且允许覆盖已有的分数。
   const ids = opts.ids?.length ? opts.ids : null;
   const idFilter = ids ? `i.id IN (${ids.map(() => '?').join(',')})` : '';
-  const rows = q<PendingItem & { sid: number; src_id: string }>(
+  const candidates = q<PendingItem & { sid: number; src_id: string }>(
     `SELECT i.id AS sid, i.title, i.summary, i.url, i.published_at, i.fetched_at, i.heat_json,
             s.id AS src_id, s.name AS source_name, s.tier, s.role,
             -- 发现层的条目没有预筛记录，标题本身就是作品名，直接拿来当 game_name
@@ -93,7 +93,7 @@ export async function scorePending(
          COALESCE(i.published_at, i.fetched_at) >= ?
          OR (? = 'game' AND s.id = 'steam_discover' AND COALESCE(i.published_at, i.fetched_at) >= ?)
        )
-       AND (? = 1 OR p.id IS NULL OR p.total >= ? OR (? = 'game' AND s.id IN (${CLUE_ONLY_SOURCES})))
+       AND (? = 1 OR (p.id IS NOT NULL AND p.total >= ?) OR (? = 'game' AND s.id IN (${CLUE_ONLY_SOURCES})))
        -- 作品线索只对「重点游戏」有意义：选题雷达要的是能写成稿的事件。
        AND (? = 'game' OR s.id NOT IN (${CLUE_ONLY_SOURCES}))`
      }
@@ -115,19 +115,29 @@ export async function scorePending(
           opts.radar,
           opts.radar,
         ]),
-    ids ? ids.length : limit
+    ids ? ids.length : Math.max(limit * 4, 600)
   );
 
-  // 只清本次真会重打的行（limit 之后、且预筛过滤前）= 只覆盖、不丢失。
+  // 规则初筛（标题预筛 + 泛热榜门槛）必须在「截 limit」之前做：
+  // 以前 SQL 先 LIMIT 再逐条跳过，结果被必然淘汰的条目每轮占满名额。
+  // 现在多取几倍候选，先过规则，再把真正要打的截到 limit。
+  const eligible = candidates.filter((r) => {
+    if (opts.radar === 'game' && r.src_id === 'steam_discover') return true;
+    if (!prefilter(r.title, r.summary).pass) return false;
+    if (!passesHotGate(r.src_id, r.pre_total, r.pre_related)) return false;
+    return true;
+  });
+  const rows = ids ? eligible : eligible.slice(0, limit);
+  let scored = 0;
+  let failed = 0;
+  let skipped = candidates.length - eligible.length;
+
+  // 只清本次真会重打的行（截 limit 之后、且预筛过滤前）= 只覆盖、不丢失。
   if (opts.redo && rows.length) {
     const marks = rows.map(() => '?').join(',');
     exec(`DELETE FROM scores WHERE radar = ? AND item_id IN (${marks})`, opts.radar, ...rows.map((r) => r.sid));
     log(`[${opts.radar}] 重打：清掉 ${rows.length} 条旧分（仅本次将重打的条目）`);
   }
-
-  let scored = 0;
-  let failed = 0;
-  let skipped = 0;
 
   // 逐条串行太慢：一条带推理的模型调用 20–60 秒，60 条要半小时以上。
   // 这里开工位并行，真正的并发上限由 llm.ts 的闸门控制（cfg.concurrency），
@@ -139,21 +149,6 @@ export async function scorePending(
   const growth = opts.radar === 'game' ? growthMap() : new Map<number, number>();
 
   const one = async (row: PendingItem & { sid: number; src_id: string }): Promise<void> => {
-    // 发现层的条目标题就是游戏名（《正午之影》四个字），别拿新闻标题的长度标准去卡它
-    const pf =
-      opts.radar === 'game' && row.src_id === 'steam_discover'
-        ? { pass: true }
-        : prefilter(row.title, row.summary);
-    if (!pf.pass) {
-      skipped++;
-      return;
-    }
-    // 泛热榜（百度/B站全站）再加一道：相关性必须是游戏/二次元，且预筛 60 分以上。
-    // 这一步放在模型调用之前，省的是真金白银——近 7 天它挡掉 300 多次细评。
-    if (!passesHotGate(row.src_id, row.pre_total, row.pre_related)) {
-      skipped++;
-      return;
-    }
     try {
       // 重点游戏雷达：先查 Steam 事实（发售日/上线天数/评价数）再打分。
       // 模型看不到时间，不喂这个它就分不清「首曝」和「两年前的游戏上了个新平台」。
