@@ -11,7 +11,7 @@ import { fillTemplate } from '../src/adapters.ts';
 import { looksSame } from '../src/steam.ts';
 import { matchAnchors, titleMatches } from '../src/bili.ts';
 import { HYPE_SEG, hypeSegments, parseHypeRanks } from '../src/steam.ts';
-import { buildFreshPicks, poolOf } from '../src/pools.ts';
+import { buildFreshPicks, poolOf, seriesRoots } from '../src/pools.ts';
 import { computeNewFlags, growthFromRising, isNewWithin, rankRising } from '../src/export.ts';
 import { BILI_SIGNAL, DOM_QUIRK_QUOTA, DOMESTIC_MEDIA, MILESTONE_QUOTA, SOCIAL_WINDOW_H, biliTitleGate, capGeekSources, cleanGallery, cnExclusiveGuess, decayFor, decayForEntry, dedupeEntries, englishCorpus, eventKeyOf, extractGallery, isFakeOfficial, isMainstreamAaa, isMilestoneTitle, isOverseasEnglish, milestonePriorityOf, isSecondHand, mergeCandidates, normalizeBucket, pickForScoring, rowsToEntries, socialMergeKey, socialTotal, withinHours, ytTitleGate } from '../src/social.ts';
 import { readFileSync } from 'node:fs';
@@ -394,6 +394,17 @@ console.log('\n[12] 创意新游（第四池）');
     input(null)
   );
   ok('多款按选题分倒序', list.length === 2 && list[0].total === 81 && list[1].game_key === 'Apomo District');
+
+  // 12-16：三条新规则——系列以前出现过的不算「创意新游」；玩家事迹不是新游公布；黑名单扩容
+  ok('系列根：去副标题与续作序号', JSON.stringify(seriesRoots(['女神异闻录6：暗影', 'Persona 6', '雷曼：传奇再叙', 'Can We Cook?']))
+    === JSON.stringify(['女神异闻录', 'Persona', '雷曼', 'Can We Cook?']));
+  ok('以前报道过的系列不进创意新游', buildFreshPicks([topic({ title: '《Erosion》首曝：每死一次时间前进十年' })], { ...input(null), seenBefore: () => true }).length === 0);
+  ok('第一次出现的新片仍收', buildFreshPicks([topic({ title: '《Erosion》首曝：每死一次时间前进十年' })], { ...input(null), seenBefore: () => false }).length === 1);
+  ok('玩家事迹不是新游公布（装甲核心6）', buildFreshPicks([topic({ games: ['装甲核心6：境界天火'], title: '《Armored Core 6》玩家立誓「新作公布前每天打倒巴尔特乌斯」，799 天后终于解脱' })], input(null)).length === 0);
+  ok('黑名单扩容：女神异闻录不收', buildFreshPicks([topic({ games: ['女神异闻录6'], title: '《Persona 6》悄然亮相' })], input(null)).length === 0);
+  ok('黑名单扩容：雷曼不收', buildFreshPicks([topic({ games: ['雷曼：传奇再叙'], title: '《雷曼：传奇再叙》公布' })], input(null)).length === 0);
+  ok('黑名单扩容：装甲核心不收', buildFreshPicks([topic({ games: ['装甲核心6：境界天火'], title: '《装甲核心6：境界天火》公布' })], input(null)).length === 0);
+  ok('黑名单扩容：塞尔达传说（zelda 系列新作）不收', buildFreshPicks([topic({ games: ['塞尔达传说：时之笛'], title: '《塞尔达传说：时之笛》公布' })], input(null)).length === 0);
 }
 
 console.log('\n[11] 封面兜底');

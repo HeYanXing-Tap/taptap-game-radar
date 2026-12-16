@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { APP_ROOT, GAME_BLOCK_NAMES, isAnnualFranchise } from './config.ts';
 
 import { board } from './pipeline.ts';
-import { buildFreshPicks, buildPools, normName } from './pools.ts';
+import { buildFreshPicks, buildPools, normName, seriesRoots } from './pools.ts';
 import type { FreshSteam, PooledEntry, Pools } from './pools.ts';
 import { appDetails, type HypeHit } from './steam.ts';
 import { growthMap, rising } from './snapshots.ts';
@@ -303,6 +303,21 @@ export function markNewPools(
  * 名字来自模型抽取的 games[0]，Steam 状态与发行商来自本地 games 表——
  * 导出阶段不联网、不调模型，库里没有这款就当作「刚曝光、还没有商店页」。
  */
+/** 这一系列（去副标题/序号）在本条发布之前，有没有在雷达的 items 里出现过。 */
+function seenBeforeInRadar(names: string[], publishedAt: string | null): boolean {
+  const roots = seriesRoots(names);
+  if (!roots.length) return false;
+  const before = publishedAt || new Date().toISOString();
+  for (const root of roots) {
+    const hit = q<{ id: number }>(
+      'SELECT id FROM items WHERE published_at < ? AND (title LIKE ? OR title_zh LIKE ?) LIMIT 1',
+      before, `%${root}%`, `%${root}%`
+    );
+    if (hit.length) return true;
+  }
+  return false;
+}
+
 async function buildFreshFromTopics(taken: { names: Set<string>; appids: Set<string> }) {
   const topics = board('topic', { days: 7, limit: 500, onlyPassing: false });
   const names = new Set<string>();
@@ -341,6 +356,7 @@ async function buildFreshFromTopics(taken: { names: Set<string>; appids: Set<str
     steamOf: (name) => steamMap.get(name.trim().toLowerCase()) ?? null,
     takenNames: taken.names,
     takenAppids: taken.appids,
+    seenBefore: seenBeforeInRadar,
   });
 
   // 创意新游大多还没上架，资讯源也常常不带配图，卡片就会空着一块。

@@ -358,6 +358,8 @@ export interface FreshInput {
   /** 已经进三池的游戏（归一化名与 appid），避免同一款重复上榜。 */
   takenNames: Set<string>;
   takenAppids: Set<string>;
+  /** 这款（系列）此前是否已在选题雷达里出现过；出现过的就不是「创意新游」（可选，旧调用不传照常工作）。 */
+  seenBefore?: (names: string[], publishedAt: string | null) => boolean;
 }
 
 /**
@@ -381,6 +383,12 @@ const FRESH_REMAKE = /(重制版|重制|复刻|高清版|Remake|Remaster)/i;
 // 否则纯手游、已发售老游戏（Steam 库查不到 = 我们以为它没上架）会被当成新游塞进来。
 const FRESH_POSITIVE =
   /(新作|新游|首曝|定档|试玩|Demo|2026年发售|2027|2028|公布|公开|Roguelike|魂类|独立游戏)/i;
+
+// 「玩家立誓 / 799 天后终于解脱」——主语是玩家，讲的是事迹不是新游公布。
+// 例：《Armored Core 6》玩家立誓「新作公布前每天打倒巴尔特乌斯」，799 天后终于解脱。
+// 「新作」两个字在这里只是从句，不能当成新游信号。
+const FRESH_STORY =
+  /(玩家|主播|网友|高玩|大神|老外|速通者|up主)[^，。！？｜|]{0,10}(立誓|发誓|挑战|达成|通关|速通|打到|打穿|刷满|死磕|折磨|解锁|打破|创下|坚持|纪录|世界纪录)|(立誓|发誓)[^，。！？]{0,12}(每天|新作|通关|打倒)|\b\d+\s*天(后)?[^，。]{0,6}(终于|才)(解脱|通关|打赢|打完)/i;
 
 const CJK_NAME_RE = /[\u3400-\u9fff]/;
 
@@ -431,6 +439,26 @@ export function aliasGameNames(names: string[]): string[] {
   return uniq;
 }
 
+/**
+ * 系列名的「根」：去掉副标题（：/:）与尾部的续作序号（数字，或大写罗马数字）。
+ * 「女神异闻录6：暗影」「Persona 6」→ 女神异闻录 / Persona；「雷曼：传奇再叙」→ 雷曼。
+ * 用来查「这一款以前在没在雷达里露过面」。根太短（中文 <2 字 / 拉丁 <4 字符）不要，容易误伤。
+ */
+export function seriesRoots(names: string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of names) {
+    let n = (raw ?? '').trim().replace(/^《|》$/g, '');
+    if (!n) continue;
+    n = n.split(/[：:]/)[0].trim();
+    // 阿拉伯数字（女神异闻录6 / 装甲核心6）与独立大写罗马数字（Armored Core VI）都是续作序号
+    n = n.replace(/[\s\-–—]*\d{1,2}$/, '').replace(/[\s\-–—]+[IVXLCDM]{1,6}$/, '').trim();
+    const cjk = (n.match(/[\u4e00-\u9fff]/g) ?? []).length;
+    if (cjk >= 2) out.add(n);
+    else if (/[a-z]{3,}/i.test(n) && n.length >= 4) out.add(n);
+  }
+  return [...out];
+}
+
 /** 标题里的游戏名常常带注释，这里只放行「像一款作品」的短名。 */
 function usableGameName(raw: string | null | undefined): string | null {
   const name = (raw ?? '').trim().replace(/^《|》$/g, '');
@@ -455,6 +483,8 @@ export function buildFreshPicks(topics: BoardEntry[], input: FreshInput, limit =
     if (FRESH_VETO.test(rawText)) continue;
     if (FRESH_SOLD.test(rawText)) continue;
     if (FRESH_REMAKE.test(rawText)) continue;
+    // 玩家/主播的事迹稿不是新游公布（「玩家立誓…799 天后终于解脱」）
+    if (FRESH_STORY.test(rawText)) continue;
     // 必须是「明确单一游戏名」：两个以上名字说明这条讲的是对比/合集，不适合当选品线索。
     // 同一款游戏常常同时给出中文名和英文名（「女神异闻录6 / Persona 6」），
     // 以前这里要求 games 只有一项，别名对会被当成「多款对比」误杀——
@@ -469,6 +499,9 @@ export function buildFreshPicks(topics: BoardEntry[], input: FreshInput, limit =
     // 大 IP / 年货不进这一池：它们不缺曝光，也不会是我们能去谈的独立新游
     if (isAnnualFranchise(name)) continue;
     if (GAME_BLOCK_NAMES.some((x) => name.toLowerCase().includes(x.toLowerCase()))) continue;
+    // 在这个雷达里以前就出现过（同系列任一款的稿子）→ 不是「创意新游」。
+    // 例：女神异闻录、雷曼、装甲核心都报道过；而《黒屋》《Can We Cook?》《No More BzZz》是第一次出现。
+    if (input.seenBefore?.(names, e.published_at ?? null)) continue;
 
     // 大牌制作人的新项目：标题里通常只写人名、没有发行商字段（《OD》= 小岛秀夫 + Xbox），
     // 靠 publishers 拦不住，所以在这一池里按人名再兜一层。
