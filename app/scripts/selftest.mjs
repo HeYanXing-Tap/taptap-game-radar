@@ -855,6 +855,7 @@ console.log('\n[24] 飞书订阅推送 notify');
   ok('notify：去重键是带盐哈希(40位十六进制)、不含邮箱原文', /^[0-9a-f]{40}$/.test(n.emailKey('Alice@Example.com', 's1')) && n.emailKey('alice@example.com', 's1') === n.emailKey('Alice@Example.com', 's1') && n.emailKey('alice@example.com', 's1') !== n.emailKey('alice@example.com', 's2') && !n.emailKey('alice@example.com', 's1').includes('@'), n.emailKey('alice@example.com', 's1'));
   {
     const dbmod = await import('../src/db.ts');
+    n.ensureNotifyTables(); // 全新环境（CI）里这两张表还不存在，先建表
     dbmod.exec("INSERT OR REPLACE INTO notify_daily (email, date, sent_at, message_id) VALUES ('legacy@example.com', '2099-01-01', 'x', NULL)");
     n.purgeLegacyNotifyKeys();
     ok('notify：旧的明文邮箱去重记录会被清掉', Number(dbmod.one("SELECT COUNT(*) AS n FROM notify_daily WHERE email = 'legacy@example.com'").n) === 0);
