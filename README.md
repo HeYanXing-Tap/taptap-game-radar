@@ -388,3 +388,21 @@ npm run calibrate                            # 输出 AUC 最高的 3 组权重
 
 改完提 PR，CI 会自动跑离线自检（`npm test` + 信源配置一致性），绿了再合。
 口径类改动（权重、门槛、池子规则）请在 PR 描述里写清「为什么」——这类改动影响所有使用者的判断。
+
+---
+
+## 飞书订阅早报（notify）
+
+每天早报导出后，用飞书应用机器人给订阅名单里的人发一条私信卡片：按他勾选的栏目（选题 / 重点游戏 / 推特素材）各给前几条，**同一条内容不会对同一个人重复发**。
+
+- **名单从哪来**：一张飞书多维表格（`app/config/notify.json` 里配 `base_token` / `table_id` / 字段名）。表里每人一行：`姓名`、`邮箱`、`选题`、`重点游戏`、`推特素材`、`启用`（复选框）。只有 `启用=true` 且至少勾了一个栏目的人会收到。
+- **发什么**：`topic-1.json`（近 24h 选题 Top5）、`game-14.json`（抢跑/首发/黑马/创意新游各取前 2，共 6 条）、`social-48.json`（推特素材 Top5）。空栏目不发。
+- **怎么跑**：`.github/workflows/daily.yml` 的「飞书订阅早报（notify）」步骤，导出之后、清理之前；失败不拖垮数据轮次（`continue-on-error`），下次重跑继续。
+- **要配的 secret**：GitHub → Settings → Secrets → `FEISHU_APP_SECRET`（飞书应用的 App Secret）。`app_id` 在 `app/config/notify.json` 里。飞书应用需要 `im:message:send_as_bot` 权限、机器人能力开启、可用范围覆盖订阅人。
+- **状态存哪**：`radar.db` 里的 `notify_log`（每人每条内容）和 `notify_daily`（每人每天一条）。这俩表跟库一起进 Actions 缓存，所以跨轮次、跨生效。
+- **本地调试**：
+  ```bash
+  node src/cli.ts notify --dry                              # 只打印谁会收到什么，不发
+  node src/cli.ts notify --test --to=you@company.com        # 给一个人发一条测试样张（不写记录）
+  node src/cli.ts notify --date=2026-12-16 --force          # 重发当天
+  ```

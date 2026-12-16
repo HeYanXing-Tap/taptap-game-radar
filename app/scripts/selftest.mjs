@@ -842,6 +842,79 @@ console.log('\n[23] rss2json 兜底');
   ok('rss2json：非 ok 响应返回空数组', rss2jsonToItems('{"status":"error"}').length === 0 && rss2jsonToItems('not json').length === 0);
 }
 
+console.log('\n[24] 飞书订阅推送 notify');
+{
+  const n = await import('../src/notify.ts');
+  const cfg = n.loadNotifyConfig();
+  ok('notify：配置读取到订阅表 / 站点地址', cfg.base_token.length > 10 && cfg.table_id.startsWith('tbl') && cfg.site_url.includes('game-radar'), `${cfg.table_id} ${cfg.site_url}`);
+  ok('notify：北京时间日期格式', /^\d{4}-\d{2}-\d{2}$/.test(n.todayCst()) && n.todayCst(new Date('2026-12-16T16:30:00Z')) === '2026-12-17', n.todayCst(new Date('2026-12-16T16:30:00Z')));
+
+  const recs = [
+    { record_id: 'rec1', fields: { 姓名: [{ text: '张三', type: 'text' }], 邮箱: [{ text: ' ZhangSan@example.com ', type: 'text' }], 启用: true, 选题: true, 重点游戏: false, 推特素材: true } },
+    { record_id: 'rec2', fields: { 邮箱: 'not-an-email', 启用: true } },
+    { record_id: 'rec3', fields: { 邮箱: 'zhangsan@example.com', 启用: false } },
+    { record_id: 'rec4', fields: { 邮箱: 'a@b.c', 启用: '是', 选题: 1 } },
+  ];
+  const subs = n.parseSubscribers(recs);
+  ok('notify：订阅表解析（富文本数组/邮箱小写/去重/无效行跳过）', subs.length === 2 && subs[0].email === 'zhangsan@example.com' && subs[0].name === '张三' && subs[0].enabled === true && subs[0].topic === true && subs[0].game === false && subs[0].social === true, JSON.stringify(subs.map((x) => x.email)));
+  ok('notify：复选框文字/数字也认', subs[1].enabled === true && subs[1].topic === true && subs[1].game === false);
+  ok('notify：未勾启用则视为停用', n.parseSubscriber({ fields: { 邮箱: 'x@y.z', 选题: true } })?.enabled === false);
+
+  const topics = [
+    { item_id: 1, title: 'A [标题]*重点*', url: 'https://a', verdict: '很值得做', source_name: '游民星空', display_score: 77, pass: true },
+    { item_id: 2, title: 'B', url: 'https://b', verdict: '还行', source_name: '3DM', display_score: 88, pass: true },
+    { item_id: 3, title: 'C', url: 'https://c', verdict: '没通过', display_score: 99, pass: false },
+    { item_id: 4, title: 'D', url: '', display_score: 95, pass: true },
+  ];
+  const ti = n.buildTopicItems(topics);
+  ok('notify：选题只取 pass 且按展示分排序、缺链接剔除', ti.length === 2 && ti[0].key === 'topic:2' && ti[1].key === 'topic:1', JSON.stringify(ti.map((x) => x.key)));
+  ok('notify：选题卖点带来源与分数', ti[0].meta.includes('3DM') && ti[0].meta.includes('88 分'), ti[0].meta);
+
+  const gameEntries = [
+    { stage: 'upcoming', game_key: '抢跑一', stage_score: 70, url: 'https://g1', verdict: 'v1' },
+    { stage: 'upcoming', game_key: '抢跑二', stage_score: 80, url: 'https://g2', verdict: 'v2' },
+    { stage: 'upcoming', game_key: '抢跑三', stage_score: 60, url: 'https://g3', verdict: 'v3' },
+    { stage: 'launch', game_key: '首发一', stage_score: 66, url: 'https://g4', verdict: 'v4' },
+    { stage: 'surge', game_key: '黑马一', stage_score: 55, url: 'https://g5', verdict: 'v5' },
+    { stage: 'upcoming', game_key: '未通过', stage_score: 99, url: 'https://g6', pass: false },
+  ];
+  const fresh = [{ game_key: '新游一', stage_score: 50, url: 'https://g7', verdict: 'v7' }];
+  const gi = n.buildGameItems(gameEntries, fresh, 2);
+  ok('notify：重点游戏按池序（抢跑→首发→黑马→创意新游）且每池限 2', gi.length === 5 && gi.map((x) => x.key).join(',') === 'game:upcoming:抢跑二,game:upcoming:抢跑一,game:launch:首发一,game:surge:黑马一,game:fresh:新游一', gi.map((x) => x.key).join(','));
+  ok('notify：重点游戏带池标签', gi[0].meta.startsWith('抢跑 ·') && gi[4].meta.startsWith('创意新游 ·'), gi[0].meta + ' / ' + gi[4].meta);
+
+  const si = n.buildSocialItems([
+    { key: 'k1', url: 'https://s1', cn_hook: '低分', decayed: 70, bucket: 'quirk', platform: 'web', media_tip: '用图 1' },
+    { key: 'k2', url: 'https://s2', cn_hook: '高分', decayed: 90, bucket: 'geek', platform: 'bilibili', media_tip: '截前 30 秒' },
+  ]);
+  ok('notify：推特素材按展示分排序并带桶/平台', si[0].key === 'social:k2' && si[0].meta.includes('极客整活') && si[0].meta.includes('B站'), si[0].meta);
+
+  const all = { topic: ti, game: gi, social: si };
+  const sent = { topic: new Set(['topic:2']), game: new Set(), social: new Set() };
+  const secs = n.composeSections({ name: '', email: 'x@y.z', enabled: true, topic: true, game: true, social: true }, all, sent, { topic: 5, game: 2, game_per_stage: 2, social: 5 });
+  ok('notify：已发过的条目不重复发', secs.find((x) => x.module === 'topic')?.items.map((x) => x.key).join(',') === 'topic:1');
+  ok('notify：每人各栏目按上限截断', secs.find((x) => x.module === 'game')?.items.length === 2);
+  const onlyTopic = n.composeSections({ name: '', email: 'x@y.z', enabled: true, topic: true, game: false, social: false }, all, { topic: new Set(), game: new Set(), social: new Set() }, { topic: 5, game: 2, game_per_stage: 2, social: 5 });
+  ok('notify：只订选题就只有选题', onlyTopic.length === 1 && onlyTopic[0].module === 'topic');
+
+  const card = n.buildCard({ date: '2026-12-16', name: '张三', sections: secs, siteUrl: 'https://taptap.github.io/game-radar/', test: true });
+  const cs = JSON.stringify(card);
+  ok('notify：卡片带测试标记 / 站点按钮 / 栏目', cs.includes('测试') && cs.includes('taptap.github.io/game-radar') && cs.includes('重点新闻'));
+  ok('notify：卡片标题里的 markdown 特殊字符被清掉', cs.includes('A 标题重点') && !cs.includes('A [标题]'));
+  ok('notify：uuid 稳定且 40 位', n.cardUuid('2026-12-16', 'a@b.c') === n.cardUuid('2026-12-16', 'a@b.c') && n.cardUuid('2026-12-16', 'a@b.c').length === 40 && n.cardUuid('2026-12-17', 'a@b.c') !== n.cardUuid('2026-12-16', 'a@b.c'));
+
+  const dir = mkdtempSync(join(tmpdir(), 'notify-'));
+  writeFileSync(join(dir, 'topic-1.json'), JSON.stringify({ entries: topics }));
+  writeFileSync(join(dir, 'game-14.json'), JSON.stringify({ entries: gameEntries, fresh }));
+  writeFileSync(join(dir, 'social-48.json'), JSON.stringify({ entries: [{ key: 'k2', url: 'https://s2', cn_hook: '高分', decayed: 90, bucket: 'geek', platform: 'bilibili' }] }));
+  const md = n.loadModuleData(dir, 2);
+  ok('notify：从导出 JSON 读三个栏目', md.topic.length === 2 && md.game.length === 5 && md.social.length === 1, `${md.topic.length}/${md.game.length}/${md.social.length}`);
+  const res = await n.runNotify({ dry: true, dataDir: dir, subs: [{ name: '测试', email: 'notify-selftest@example.com', enabled: true, topic: true, game: true, social: true }], log: () => {} });
+  ok('notify：runNotify --dry 不发送、统计正确', res.sent === 1 && res.failed === 0 && res.dry === true && res.skipped === 0, JSON.stringify({ sent: res.sent, failed: res.failed, skipped: res.skipped }));
+  const res2 = await n.runNotify({ dry: true, dataDir: dir, subs: [{ name: '停用', email: 'notify-selftest-off@example.com', enabled: false, topic: true, game: true, social: true }], log: () => {} });
+  ok('notify：停用的人被跳过', res2.sent === 0 && res2.skipped === 1);
+}
+
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);
 process.exit(fail === 0 ? 0 : 1);

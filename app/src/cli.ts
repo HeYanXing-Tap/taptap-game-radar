@@ -15,6 +15,7 @@ import { calibrate, formatCalibration, loadLabels } from './calibrate.ts';
 import { prescreenQueue } from './prescreen.ts';
 import { buildDigest, replayDigests } from './digest.ts';
 import { runSocial } from './social.ts';
+import { runNotify } from './notify.ts';
 import { currentPoolAppids, exportStatic, prune } from './export.ts';
 import { serve } from './server.ts';
 import { closeDb, exec, log, nowIso, q } from './db.ts';
@@ -471,6 +472,15 @@ async function main(): Promise<void> {
       return;
     }
 
+    case 'notify': {
+      const subsFile = flag('subs-file');
+      const subs = subsFile ? JSON.parse(readFileSync(subsFile, 'utf8')) : undefined;
+      const res = await runNotify({ dry: has('dry'), test: has('test'), force: has('force'), date: flag('date'), to: flag('to'), subs });
+      console.log(`\n订阅推送 ${res.date}：${res.sent} 人${res.dry ? '（dry-run，未发送）' : '已发送'} / ${res.failed} 失败 / ${res.skipped} 跳过`);
+      if (res.failed) process.exitCode = 1;
+      return;
+    }
+
     default: {
       console.log(`
 游戏资讯雷达  ——  选题雷达 + 作品雷达
@@ -486,6 +496,7 @@ async function main(): Promise<void> {
   node src/cli.ts prune --days=45    清理过期条目，控制仓库体积
   node src/cli.ts status             数据概览 + 信源健康度
   node src/cli.ts hot                当前热点
+  node src/cli.ts notify [--dry] [--test --to=a@b.com]  飞书订阅早报（读订阅名单表）
 
 首次使用：cp .env.example .env，填 LLM_API_KEY，然后 npm run run
 `);

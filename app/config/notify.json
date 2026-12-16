@@ -1,0 +1,21 @@
+{
+  "app_id": "cli_xxxxxxxxxxxxxxxx",
+  "api_base": "https://open.feishu.cn/open-apis",
+  "base_token": "bas_xxxxxxxxxxxxxxxx",
+  "table_id": "tbl_xxxxxxxxxxxxxxxx",
+  "site_url": "https://taptap.github.io/game-radar/",
+  "fields": {
+    "name": "姓名",
+    "email": "邮箱",
+    "enabled": "启用",
+    "topic": "选题",
+    "game": "重点游戏",
+    "social": "推特素材"
+  },
+  "limits": {
+    "topic": 5,
+    "game": 6,
+    "game_per_stage": 2,
+    "social": 5
+  }
+}
