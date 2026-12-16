@@ -322,6 +322,9 @@ jobs:
             echo "social 轮：只更新 social 数据文件（其余文件保持上一版）"
           else
             cp -R app/public/. .ghp/
+            # 游戏数据已合并为只导出一份 game-14.json（1/3/7 窗口本来就是同一份榜单，纯重复）。
+            # cp 不会删旧文件，这里把以前发布留在 gh-pages 里的三份清理掉。
+            rm -f .ghp/data/game-1.json .ghp/data/game-3.json .ghp/data/game-7.json
             echo "full/light 轮：同步整站"
           fi
           touch .ghp/.nojekyll
