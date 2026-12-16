@@ -611,6 +611,7 @@ console.log('\n[17] 推特素材：四桶归一 / 国内一手硬规则 / 大作
   ok('泛极客源已移除 SoraNews24', !(cfg.geek || []).some((g) => g.id === 'soranews24'));
   ok('B站官方 UID 白名单已扩到 ≥8', (cfg.bili.uids || []).length >= 8, String((cfg.bili.uids || []).length));
   ok('整活关键词改成自然高频词', (cfg.bili.geekKeywords || []).includes('手搓掌机'));
+  ok('整活关键词含开发记录（技术开发日志）', (cfg.bili.geekKeywords || []).includes('开发记录'));
 
   const geekRows = [
     { platform: 'web', source: 'Hackaday', key: 'a' },
