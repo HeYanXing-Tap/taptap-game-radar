@@ -1,8 +1,5 @@
 {
-  "app_id": "cli_xxxxxxxxxxxxxxxx",
   "api_base": "https://open.feishu.cn/open-apis",
-  "base_token": "bas_xxxxxxxxxxxxxxxx",
-  "table_id": "tbl_xxxxxxxxxxxxxxxx",
   "site_url": "https://taptap.github.io/game-radar/",
   "fields": {
     "name": "姓名",

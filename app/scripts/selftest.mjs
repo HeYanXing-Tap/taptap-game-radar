@@ -845,8 +845,12 @@ console.log('\n[23] rss2json 兜底');
 console.log('\n[24] 飞书订阅推送 notify');
 {
   const n = await import('../src/notify.ts');
+  process.env.FEISHU_APP_ID ||= 'cli_selftest_placeholder';
+  process.env.FEISHU_BASE_TOKEN ||= 'bascn_selftest_placeholder';
+  process.env.FEISHU_TABLE_ID ||= 'tbl_selftest_placeholder';
   const cfg = n.loadNotifyConfig();
   ok('notify：配置读取到订阅表 / 站点地址', cfg.base_token.length > 10 && cfg.table_id.startsWith('tbl') && cfg.site_url.includes('game-radar'), `${cfg.table_id} ${cfg.site_url}`);
+  ok('notify：日志里的邮箱脱敏', n.maskEmail('alice@example.com') === 'a***@example.com' && n.maskEmail('a@b.c') === 'a***@b.c' && n.maskEmail('bad') === '***');
   ok('notify：北京时间日期格式', /^\d{4}-\d{2}-\d{2}$/.test(n.todayCst()) && n.todayCst(new Date('2026-12-16T16:30:00Z')) === '2026-12-17', n.todayCst(new Date('2026-12-16T16:30:00Z')));
 
   const recs = [

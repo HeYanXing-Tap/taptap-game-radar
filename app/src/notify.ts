@@ -106,11 +106,12 @@ export const DEFAULT_LIMITS = { topic: 5, game: 6, game_per_stage: 2, social: 5 
 /** 读 config/notify.json；文件缺失时只保留字段名默认值，其余必须显式配置。 */
 export function loadNotifyConfig(): NotifyConfig {
   const raw = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+  const env = process.env;
   return {
-    app_id: String(raw.app_id ?? ''),
+    app_id: String(env.FEISHU_APP_ID || raw.app_id || ''),
     api_base: String(raw.api_base ?? 'https://open.feishu.cn/open-apis').replace(/\/+$/, ''),
-    base_token: String(raw.base_token ?? ''),
-    table_id: String(raw.table_id ?? ''),
+    base_token: String(env.FEISHU_BASE_TOKEN || raw.base_token || ''),
+    table_id: String(env.FEISHU_TABLE_ID || raw.table_id || ''),
     site_url: String(raw.site_url ?? ''),
     fields: { ...DEFAULT_FIELDS, ...(raw.fields ?? {}) },
     limits: { ...DEFAULT_LIMITS, ...(raw.limits ?? {}) },
@@ -129,6 +130,14 @@ export function cleanText(v: unknown): string {
 export function clip(s: string, n: number): string {
   const t = cleanText(s);
   return t.length > n ? `${t.slice(0, n)}…` : t;
+}
+
+/** 日志里只露首字符与域名，别把订阅人邮箱写进 Actions 日志。 */
+export function maskEmail(email: string): string {
+  const s = String(email ?? '').trim();
+  const at = s.indexOf('@');
+  if (at <= 0) return s ? '***' : '';
+  return `${s.slice(0, 1)}***@${s.slice(at + 1)}`;
 }
 
 /** 卡片 markdown 里的安全文本：去掉会被解析成格式的字符。 */
@@ -518,7 +527,7 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
     result.subscribers++;
     if (!sub.topic && !sub.game && !sub.social) {
       result.skipped++;
-      say(`跳过 ${sub.email}：三个栏目都没勾`);
+      say(`跳过 ${maskEmail(sub.email)}：三个栏目都没勾`);
       continue;
     }
     if (!opts.force && !opts.test && !opts.dry && dailySent(sub.email, date)) {
@@ -533,7 +542,7 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
     const sections = composeSections(sub, data, sent, cfg.limits);
     if (!sections.length) {
       result.skipped++;
-      say(`跳过 ${sub.email}：没有新内容`);
+      say(`跳过 ${maskEmail(sub.email)}：没有新内容`);
       continue;
     }
     const card = buildCard({ date, name: sub.name, sections, siteUrl: cfg.site_url, test: !!opts.test });
@@ -542,7 +551,7 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
 
     if (opts.dry) {
       result.sent++;
-      say(`[dry] ${sub.email} 将收到 ${count} 条（${brief}）`);
+      say(`[dry] ${maskEmail(sub.email)} 将收到 ${count} 条（${brief}）`);
       for (const s of sections) for (const it of s.items) say(`    ${s.label} | ${it.title} | ${it.meta}`);
       continue;
     }
@@ -551,10 +560,10 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
       const mid = await sendCard(cfg.api_base, token, sub.email, card, cardUuid(date, sub.email) + (opts.test ? '-test' : ''));
       if (!opts.test) recordSent(sub.email, date, sections, mid);
       result.sent++;
-      say(`${opts.test ? '[test] ' : ''}已发送 ${sub.email}：${count} 条（${brief}）${mid ? ` msg=${mid}` : ''}`);
+      say(`${opts.test ? '[test] ' : ''}已发送 ${maskEmail(sub.email)}：${count} 条（${brief}）`);
     } catch (e: any) {
       result.failed++;
-      const msg = `发送失败 ${sub.email}：${e?.message ?? e}`;
+      const msg = `发送失败 ${maskEmail(sub.email)}：${e?.message ?? e}`;
       result.details.push(msg);
       say(msg);
     }

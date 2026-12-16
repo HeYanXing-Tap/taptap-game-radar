@@ -205,6 +205,9 @@ jobs:
         working-directory: app
         env:
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_APP_ID: ${{ vars.FEISHU_APP_ID }}
+          FEISHU_BASE_TOKEN: ${{ vars.FEISHU_BASE_TOKEN }}
+          FEISHU_TABLE_ID: ${{ vars.FEISHU_TABLE_ID }}
         run: node --disable-warning=ExperimentalWarning src/cli.ts notify
 
       - name: 清理过期条目（控制库体积）
