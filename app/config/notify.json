@@ -14,5 +14,6 @@
     "game": 6,
     "game_per_stage": 2,
     "social": 5
-  }
+  },
+  "base_url": "https://xd.feishu.cn/base/"
 }

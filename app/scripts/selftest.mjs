@@ -910,10 +910,12 @@ console.log('\n[24] 飞书订阅推送 notify');
   const onlyTopic = n.composeSections({ name: '', email: 'x@y.z', enabled: true, topic: true, game: false, social: false }, all, { topic: new Set(), game: new Set(), social: new Set() }, { topic: 5, game: 2, game_per_stage: 2, social: 5 });
   ok('notify：只订选题就只有选题', onlyTopic.length === 1 && onlyTopic[0].module === 'topic');
 
-  const card = n.buildCard({ date: '2026-12-16', name: '张三', sections: secs, siteUrl: 'https://taptap.github.io/game-radar/', test: true });
+  const card = n.buildCard({ date: '2026-12-16', sections: secs, siteUrl: 'https://taptap.github.io/game-radar/', subscribeUrl: 'https://xd.feishu.cn/base/BASE?table=TBL', test: true });
   const cs = JSON.stringify(card);
   ok('notify：卡片带测试标记 / 站点按钮 / 栏目', cs.includes('测试') && cs.includes('taptap.github.io/game-radar') && cs.includes('重点新闻'));
   ok('notify：卡片标题里的 markdown 特殊字符被清掉', cs.includes('A 标题重点') && !cs.includes('A [标题]'));
+  ok('notify：极简卡只留标题（无卖点/来源分/开场白/底部说明）', !cs.includes('3DM') && !cs.includes('88 分') && !cs.includes('这是游戏雷达') && !cs.includes('同一条内容不会重复发') && !cs.includes('早。'));
+  ok('notify：极简卡带「修改订阅」按钮与 MM-DD 短日期', cs.includes('修改订阅') && cs.includes('xd.feishu.cn/base/BASE?table=TBL') && String(card.header.title.content).includes('12-16 早报'));
   ok('notify：uuid 稳定且 40 位', n.cardUuid('2026-12-16', 'a@b.c') === n.cardUuid('2026-12-16', 'a@b.c') && n.cardUuid('2026-12-16', 'a@b.c').length === 40 && n.cardUuid('2026-12-17', 'a@b.c') !== n.cardUuid('2026-12-16', 'a@b.c'));
 
   const dir = mkdtempSync(join(tmpdir(), 'notify-'));

@@ -43,6 +43,7 @@ export interface NotifyConfig {
   base_token: string;
   table_id: string;
   site_url: string;
+  base_url: string;
   fields: NotifyFields;
   limits: { topic: number; game: number; game_per_stage: number; social: number };
 }
@@ -115,6 +116,7 @@ export function loadNotifyConfig(): NotifyConfig {
     base_token: String(env.FEISHU_BASE_TOKEN || raw.base_token || ''),
     table_id: String(env.FEISHU_TABLE_ID || raw.table_id || ''),
     site_url: String(raw.site_url ?? ''),
+    base_url: String(raw.base_url ?? ''),
     fields: { ...DEFAULT_FIELDS, ...(raw.fields ?? {}) },
     limits: { ...DEFAULT_LIMITS, ...(raw.limits ?? {}) },
   };
@@ -335,40 +337,34 @@ export function cardUuid(date: string, email: string): string {
   return createHash('sha1').update(`${date}:${email}`).digest('hex').slice(0, 40);
 }
 
-export function buildCard(opts: { date: string; name: string; sections: NotifySection[]; siteUrl: string; test?: boolean }): any {
-  const { date, name, sections, siteUrl, test } = opts;
-  const greet = name ? `${escapeMd(name)}，早。` : '早。';
+/**
+ * 极简早报卡：每栏只留「序号 + 标题链接」。
+ * 不要开场白/卖点/来源分/底部说明——这些都在看板里，卡片只负责“有什么新东西”。
+ */
+export function buildCard(opts: { date: string; sections: NotifySection[]; siteUrl: string; subscribeUrl?: string; test?: boolean }): any {
+  const { date, sections, siteUrl, subscribeUrl, test } = opts;
   const elements: any[] = [];
-  elements.push({
-    tag: 'markdown',
-    content: `**${greet}${test ? '（测试样张）' : ''}** 这是游戏雷达今天筛出的新内容，按你订阅的栏目挑了 ${sections.length} 组。`,
-  });
-  for (const sec of sections) {
-    elements.push({ tag: 'hr' });
+  for (const [idx, sec] of sections.entries()) {
+    if (idx > 0) elements.push({ tag: 'hr' });
     elements.push({ tag: 'markdown', content: `**${sec.label}**` });
     const blocks = sec.items.map((it, i) => {
       const url = safeUrl(it.url);
-      const head = url ? `${i + 1}. [${escapeMd(it.title)}](${url})` : `${i + 1}. ${escapeMd(it.title)}`;
-      const parts = [head];
-      if (it.line) parts.push(escapeMd(it.line));
-      if (it.meta) parts.push(`<font color='grey'>${escapeMd(it.meta)}</font>`);
-      return parts.join('\n');
+      return url ? `${i + 1}. [${escapeMd(it.title)}](${url})` : `${i + 1}. ${escapeMd(it.title)}`;
     });
-    elements.push({ tag: 'markdown', content: blocks.join('\n\n') });
+    elements.push({ tag: 'markdown', content: blocks.join('\n') });
   }
-  elements.push({ tag: 'hr' });
-  elements.push({ tag: 'markdown', content: `<font color='grey'>同一条内容不会重复发；每天早报后送达。想改订阅：打开名单表改勾选即可。</font>` });
-  if (siteUrl) {
-    elements.push({
-      tag: 'action',
-      actions: [{ tag: 'button', text: { tag: 'plain_text', content: '打开游戏雷达' }, type: 'primary', url: siteUrl }],
-    });
+  const actions: any[] = [];
+  if (siteUrl) actions.push({ tag: 'button', text: { tag: 'plain_text', content: '打开游戏雷达' }, type: 'primary', url: siteUrl });
+  if (subscribeUrl) actions.push({ tag: 'button', text: { tag: 'plain_text', content: '修改订阅' }, type: 'default', url: subscribeUrl });
+  if (actions.length) {
+    elements.push({ tag: 'hr' });
+    elements.push({ tag: 'action', actions });
   }
   return {
     config: { wide_screen_mode: true },
     header: {
       template: 'blue',
-      title: { tag: 'plain_text', content: `游戏雷达 · ${date} 早报${test ? '（测试）' : ''}` },
+      title: { tag: 'plain_text', content: `游戏雷达 · ${date.slice(5)} 早报${test ? '（测试）' : ''}` },
     },
     elements,
   };
@@ -542,6 +538,9 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
   }
 
   const data = loadModuleData(opts.dataDir, cfg.limits.game_per_stage);
+  const subscribeUrl = cfg.base_token && cfg.table_id && cfg.base_url
+    ? `${cfg.base_url}${cfg.base_token}?table=${cfg.table_id}`
+    : '';
 
   for (const sub of subs) {
     if (!sub.enabled) {
@@ -571,7 +570,7 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
       say(`跳过 ${maskEmail(sub.email)}：没有新内容`);
       continue;
     }
-    const card = buildCard({ date, name: sub.name, sections, siteUrl: cfg.site_url, test: !!opts.test });
+    const card = buildCard({ date, sections, siteUrl: cfg.site_url, subscribeUrl, test: !!opts.test });
     const count = sections.reduce((a, s) => a + s.items.length, 0);
     const brief = sections.map((s) => `${s.label}${s.items.length}`).join(' / ');
 
