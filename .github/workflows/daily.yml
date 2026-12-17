@@ -140,7 +140,7 @@ jobs:
 
       # 存量文字去 AI 味：只改 verdict / angle 的措辞，不动总分、轴分、排序与时间。
       - name: 口吻清洗（存量文字，不动分）
-        if: inputs.polish == 'true' && env.SOCIAL_ONLY != 'true'
+        if: (inputs.polish == true || inputs.polish == 'true') && env.SOCIAL_ONLY != 'true'
         working-directory: app
         env:
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
