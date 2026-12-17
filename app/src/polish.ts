@@ -36,7 +36,7 @@ export async function polishVoice(opts: { radar: 'topic' | 'game'; limit?: numbe
         failed++;
         continue;
       }
-      if (!opts.dry) exec(`UPDATE scores SET verdict = ?, angle = ? WHERE item_id = ? AND radar = 'topic'`, [v, a, r.item_id]);
+      if (!opts.dry) exec(`UPDATE scores SET verdict = ?, angle = ? WHERE item_id = ? AND radar = 'topic'`, v, a, r.item_id);
       fixed++;
       console.log(`[polish/topic] ${r.item_id} ${r.title.slice(0, 28)} → ${v.slice(0, 40)}…`);
     }
@@ -54,7 +54,7 @@ export async function polishVoice(opts: { radar: 'topic' | 'game'; limit?: numbe
         failed++;
         continue;
       }
-      if (!opts.dry) exec(`UPDATE scores SET verdict = ? WHERE item_id = ? AND radar = 'game'`, [v, r.item_id]);
+      if (!opts.dry) exec(`UPDATE scores SET verdict = ? WHERE item_id = ? AND radar = 'game'`, v, r.item_id);
       fixed++;
       console.log(`[polish/game] ${r.item_id} ${r.title.slice(0, 28)} → ${v.slice(0, 40)}…`);
     }
