@@ -116,13 +116,16 @@ const VOICE_FIX_SYSTEM = `你是 TapTap 游戏频道的编辑。把下面这条�
 
 async function fixVoice(v: string, a: string, cfg: ReturnType<typeof llmConfig>): Promise<{ verdict?: string; angle?: string } | null> {
   try {
-    return await chatJson<{ verdict?: string; angle?: string }>(`原判语：${v}\n原提示：${a}`, {
+    const r = await chatJson<{ verdict?: string; angle?: string }>(`原判语：${v}\n原提示：${a}`, {
       system: VOICE_FIX_SYSTEM,
       model: cfg.model,
       temperature: 0.2,
       maxTokens: 600,
     });
-  } catch {
+    if (!r || !r.verdict) console.log('[voice] 改写无结果/缺 verdict', String(r ?? 'null').slice(0, 120));
+    return r;
+  } catch (e) {
+    console.log('[voice] 改写失败', String(e).slice(0, 160));
     return null;
   }
 }
@@ -224,8 +227,11 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
     if (fixed) {
       const v2 = String(fixed.verdict ?? '').trim();
       const a2 = String(fixed.angle ?? '').trim();
-      if (v2 && !voiceNeedsFix(v2, '可以考虑这样写：')) verdictText = pruneVerdict(v2);
-      if (a2 && !voiceNeedsFix('', a2)) angleText = a2.slice(0, 300);
+      const vOk = !!v2 && !voiceNeedsFix(v2, '可以考虑这样写：');
+      const aOk = !!a2 && !voiceNeedsFix('', a2);
+      if (vOk) verdictText = pruneVerdict(v2);
+      if (aOk) angleText = a2.slice(0, 300);
+      if (!vOk || !aOk) console.log('[voice] 改写后仍不合规', JSON.stringify({ v: v2.slice(0, 50), a: a2.slice(0, 50) }));
     }
   }
 
