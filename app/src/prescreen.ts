@@ -118,7 +118,7 @@ export async function prescreenQueue(
     return { screened: 0, calls: 0, failed: 0 };
   }
 
-  const system = readFileSync(join(PROMPT_DIR, PROMPT_FILE[radar]), 'utf8');
+  const system = readFileSync(join(PROMPT_DIR, PROMPT_FILE[radar]), 'utf8') + '\n\n' + readFileSync(join(PROMPT_DIR, 'voice.md'), 'utf8');
   let screened = 0;
   let calls = 0;
   let failed = 0;

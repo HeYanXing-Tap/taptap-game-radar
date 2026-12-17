@@ -16,6 +16,7 @@ import { prescreenQueue } from './prescreen.ts';
 import { buildDigest, replayDigests } from './digest.ts';
 import { runSocial } from './social.ts';
 import { runNotify } from './notify.ts';
+import { polishVoice } from './polish.ts';
 import { currentPoolAppids, exportStatic, prefetchExportMedia, prune } from './export.ts';
 import { serve } from './server.ts';
 import { closeDb, exec, log, nowIso, q } from './db.ts';
@@ -333,6 +334,17 @@ async function main(): Promise<void> {
       // 导出前的联网预取（封面/新游头图）；export 本身变成纯读缓存。
       const n = await prefetchExportMedia(await hypeAll());
       log(`导出素材预取完成：${n} 张封面/头图可用`);
+      return;
+    }
+
+    case 'polish': {
+      const started = nowIso();
+      const radar = flag('radar') === 'game' ? 'game' : 'topic';
+      const limit = Number(flag('limit') ?? 300);
+      const startedAt = Date.now();
+      const r = await polishVoice({ radar, limit, dry: has('dry') });
+      recordRun('polish', started, { ...r, radar });
+      console.log(`口吻清洗（${radar}）：检查 ${r.checked} 条，需要改 ${r.tried} 条，改好 ${r.fixed}，失败 ${r.failed}，耗时 ${Math.round((Date.now() - startedAt) / 1000)}s`);
       return;
     }
 

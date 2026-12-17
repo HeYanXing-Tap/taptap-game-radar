@@ -6,7 +6,7 @@
 import { parseFeed, extractHtmlList, parseDate, stripHtml, mapJsonItems } from '../src/parsers.ts';
 import { extractRows } from '../src/adapters.ts';
 import { titleKey, urlKey, jaccard, similarity } from '../src/db.ts';
-import { prefilter, voiceNeedsFix } from '../src/score.ts';
+import { gameVoiceNeedsFix, prefilter, voiceNeedsFix } from '../src/score.ts';
 import { fillTemplate } from '../src/adapters.ts';
 import { looksSame } from '../src/steam.ts';
 import { matchAnchors, titleMatches } from '../src/bili.ts';
@@ -965,6 +965,15 @@ ok('口吻：旧评审腔判语要被识别', voiceNeedsFix('值得做，这是�
 ok('口吻：旧「别写」提示要被识别', voiceNeedsFix('一个玩家把角色练到 100 级后献祭了。', '别写「删号」，写「祭天」') === true);
 ok('口吻：新格式判语+提示通过', voiceNeedsFix('一个玩家花 92 小时把角色练到 100 级，然后把它献祭了。', '可以考虑这样写：从原帖写起……') === false);
 ok('口吻：判语里出现「值得做」也要被识别', voiceNeedsFix('这题值得做，因为有反差。', '可以考虑这样写：从原帖写起。') === true);
+// 去 AI 味（2026-12-17）：禁词表 & 重点游戏事实速览
+ok('口吻：「起笔/落到/补个底」要被识别', voiceNeedsFix('一个玩家把 100 级角色献祭了。', '可以考虑这样写：从那封道歉帖起笔，再补个底，落到 PoE2 的 100 级。') === true);
+ok('口吻：「钩子/势能/外溢」要被识别', voiceNeedsFix('一款新游公布。', '可以考虑这样写：开头先抛钩子，数据势能很强，有外溢可能。') === true);
+ok('口吻：「值得注意的是」也要被识别', voiceNeedsFix('值得注意的是，这款游戏……', '可以考虑这样写：从原帖写起。') === true);
+ok('口吻：朴素的人话通过', voiceNeedsFix('一个玩家花 92 小时练到 100 级，然后在 1.0 上线时把它献祭了。', '可以考虑这样写：从他发的那封道歉帖讲起，说清 100 级是什么概念，最后提一句全服都拿了技能点。') === false);
+ok('口吻：游戏速览里的「标的/优先级」要被识别', gameVoiceNeedsFix('是「抢救型标的」，非常规引进对象，优先级低。') === true);
+ok('口吻：游戏速览「值得一看」要被识别', gameVoiceNeedsFix('为什么值得一看：Steam 商店页已上线。') === true);
+ok('口吻：干净的事实速览不该被误判', gameVoiceNeedsFix('Steam 评价 13270 条；B站最高 93.3 万播放；即将发售。') === false);
+
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);

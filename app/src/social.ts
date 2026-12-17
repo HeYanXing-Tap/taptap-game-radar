@@ -51,7 +51,7 @@ const PROMPT_DIR = join(APP_ROOT, 'src', 'prompts');
 let promptCache = '';
 function prompt(): string {
   if (promptCache) return promptCache;
-  promptCache = readFileSync(join(PROMPT_DIR, 'social.md'), 'utf8');
+  promptCache = readFileSync(join(PROMPT_DIR, 'social.md'), 'utf8') + '\n\n' + readFileSync(join(PROMPT_DIR, 'voice.md'), 'utf8');
   return promptCache;
 }
 

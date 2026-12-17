@@ -10,7 +10,8 @@ const promptCache = new Map<string, string>();
 function prompt(name: string): string {
   const hit = promptCache.get(name);
   if (hit) return hit;
-  const text = readFileSync(join(PROMPT_DIR, name), 'utf8');
+  // 所有「写给人看的文字」都要遵守同一份说话规矩（voice.md）。
+  const text = readFileSync(join(PROMPT_DIR, name), 'utf8') + '\n\n' + readFileSync(join(PROMPT_DIR, 'voice.md'), 'utf8');
   promptCache.set(name, text);
   return text;
 }
@@ -92,8 +93,18 @@ export function voiceNeedsFix(verdict: string, angle: string): boolean {
   const a = String(angle || '').trim();
   if (/^(值得做|可以做|值得写|值得一写|推荐|建议做)/.test(v)) return true;
   if (/值得做/.test(v)) return true;
+  // 「起笔 / 落到 / 补个底」这套评审腔 + 营销黑话，一律要改。
+  if (BANNED_VOICE.test(v) || BANNED_VOICE.test(a)) return true;
   if (!a.startsWith('可以考虑这样写：')) return true;
   return /别写|不要写|别只写|不要只写|不写|别写成|不要写成|不能写成/.test(a);
+}
+
+/** 评审腔 / 营销黑话（与 prompts/voice.md 的清单保持一致）。 */
+export const BANNED_VOICE = /起笔|落到|落脚|补个底|补底|给读者补|钩子|抓手|锚点|张力|势能|外溢|记忆点|传播力|爆款基因|撬动|颗粒度|闭环|赋能|赛道|组合拳|基本盘|心智|叙事|切口|值得注意的是|总的来说|不难看出|这背后/;
+
+/** 重点游戏的判语应该是「事实速览」，出现这些词说明还带着评审腔/建议口吻。 */
+export function gameVoiceNeedsFix(verdict: string): boolean {
+  return /值得做|值得写|值得一|值得看|可以做|标的|优先级|引进|建议|抢救型/.test(String(verdict || ''));
 }
 
 const HIGH_SCORE_RECHECK = 82;
@@ -111,21 +122,51 @@ function pruneVerdict(v: string): string {
 const VOICE_FIX_SYSTEM = `你是 TapTap 游戏频道的编辑。把下面这条选题的「判语」和「选题提示」改写成人话。
 要求：
 1. verdict：直接从具体的人或事说起，说清这是什么、为什么抓人；60–110 字；不得以「值得做」「可以做」「值得写」等评价词开头，全文也不要出现这类词。
-2. angle：必须以「可以考虑这样写：」开头（这几个字原样保留），用肯定句说清从哪起笔、补什么背景、落到哪；50–130 字；不出现「不要写」「别写」「别只写」这类否定指令。
+2. angle：必须以「可以考虑这样写：」开头（这几个字原样保留），用肯定句顺口说清从哪儿讲起、中间交代什么、收在哪；50–130 字；不出现「不要写」「别写」「别只写」这类否定指令。
+3. 不出现这些词：起笔、落到、落脚、补个底、补底、钩子、抓手、锚点、张力、势能、外溢、记忆点、传播力、爆款基因、撬动、颗粒度、闭环、赋能、赛道、组合拳、基本盘、心智、叙事、切口、值得注意的是、总的来说、不难看出、这背后。
 只输出 JSON：{"verdict":"…","angle":"…"}`;
 
-async function fixVoice(v: string, a: string, cfg: ReturnType<typeof llmConfig>): Promise<{ verdict?: string; angle?: string } | null> {
+const GAME_VOICE_FIX_SYSTEM = `你是 TapTap 游戏频道的编辑。下面是一条游戏速览（给编辑看的事实摘要）。请把它改写成干净的「事实速览」：
+1. 只留事实：处在什么阶段、有什么体量数字、国内有没有人在聊、开发组/前作背书；短语用「；」分隔，总长不超过 60 字。
+2. 不要写「值得做」「值得看」「标的」「优先级」「建议」「引进」这类判断或建议词，不要评价。
+3. 原文没有可留的数字就写最具体的那条事实。
+只输出 JSON：{"verdict":"…"}`;
+
+export async function fixVoice(v: string, a: string, cfg: ReturnType<typeof llmConfig>): Promise<{ verdict?: string; angle?: string } | null> {
   try {
-    const r = await chatJson<{ verdict?: string; angle?: string }>(`原判语：${v}\n原提示：${a}`, {
-      system: VOICE_FIX_SYSTEM,
-      model: cfg.model,
-      temperature: 0.2,
-      maxTokens: 600,
-    });
+    const ask = (maxTokens: number) =>
+      chatJson<{ verdict?: string; angle?: string }>(`原判语：${v}\n原提示：${a}`, {
+        system: VOICE_FIX_SYSTEM,
+        model: cfg.model,
+        temperature: 0.2,
+        maxTokens,
+      });
+    // 600 token 在 v4.1 flash 上不够：推理部分会把输出预算吃光、JSON 半截。
+    let r = await ask(1400);
+    if (!r || !r.verdict) r = await ask(2600);
     if (!r || !r.verdict) console.log('[voice] 改写无结果/缺 verdict', String(r ?? 'null').slice(0, 120));
     return r;
   } catch (e) {
     console.log('[voice] 改写失败', String(e).slice(0, 160));
+    return null;
+  }
+}
+
+export async function fixGameVoice(v: string, facts: string, cfg: ReturnType<typeof llmConfig>): Promise<{ verdict?: string } | null> {
+  try {
+    const ask = (maxTokens: number) =>
+      chatJson<{ verdict?: string }>(`原速览：${v}\n\n外部事实：${facts}`.slice(0, 2400), {
+        system: GAME_VOICE_FIX_SYSTEM,
+        model: cfg.model,
+        temperature: 0.2,
+        maxTokens,
+      });
+    let r = await ask(1200);
+    if (!r || !r.verdict) r = await ask(2400);
+    if (!r || !r.verdict) console.log('[voice] 游戏速览改写无结果', String(r ?? 'null').slice(0, 120));
+    return r;
+  } catch (e) {
+    console.log('[voice] 游戏速览改写失败', String(e).slice(0, 160));
     return null;
   }
 }

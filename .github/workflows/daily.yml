@@ -35,6 +35,10 @@ on:
         type: choice
         options: [game, topic]
         default: game
+      polish:
+        description: '存量文字口吻清洗（只改 verdict/angle 的写法，不动分）'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -133,6 +137,16 @@ jobs:
           # 前排归并专用：这一步要一次看 80 个事件，不能用「先想半天」的推理模型
           LLM_MERGE_MODEL: ${{ secrets.LLM_MERGE_MODEL }}
         run: node --disable-warning=ExperimentalWarning src/cli.ts score --radar=${{ inputs.ids_radar || 'game' }} --ids=${{ inputs.ids }}
+
+      # 存量文字去 AI 味：只改 verdict / angle 的措辞，不动总分、轴分、排序与时间。
+      - name: 口吻清洗（存量文字，不动分）
+        if: inputs.polish == 'true' && env.SOCIAL_ONLY != 'true'
+        working-directory: app
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: node --disable-warning=ExperimentalWarning src/cli.ts polish --radar=topic --limit=300 && node --disable-warning=ExperimentalWarning src/cli.ts polish --radar=game --limit=40
 
       # 定向重打后顺手打印一次「这几条为什么进/没进池」，日志里就能看出是哪道闸门拦的。
       - name: 池子诊断（ids）
