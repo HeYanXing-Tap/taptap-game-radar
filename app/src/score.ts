@@ -85,6 +85,17 @@ function recompute(radar: Radar, axes: AxisScore[]): number {
 }
 
 /** 总分到这条线以上，也要独立再打一遍。 */
+
+/** 判语 / 选题提示是否还带着旧的「评审腔」（要不要再让模型改一遍口吻）。 */
+export function voiceNeedsFix(verdict: string, angle: string): boolean {
+  const v = String(verdict || '').trim();
+  const a = String(angle || '').trim();
+  if (/^(值得做|可以做|值得写|值得一写|推荐|建议做)/.test(v)) return true;
+  if (/值得做/.test(v)) return true;
+  if (!a.startsWith('可以考虑这样写：')) return true;
+  return /别写|不要写|别只写|不要只写|不写|别写成|不要写成|不能写成/.test(a);
+}
+
 const HIGH_SCORE_RECHECK = 82;
 
 /** 结论行是「事实速览」，不是状态清单：零值（评价 0 条）和缺失（无开发组信息）都该删掉。 */
@@ -94,6 +105,26 @@ function pruneVerdict(v: string): string {
   const parts = cleaned.split(/[；;]/).map((x) => x.trim()).filter((x) => x && !drop.test(x));
   const out = parts.join('；');
   return out || cleaned;
+}
+
+
+const VOICE_FIX_SYSTEM = `你是 TapTap 游戏频道的编辑。把下面这条选题的「判语」和「选题提示」改写成人话。
+要求：
+1. verdict：直接从具体的人或事说起，说清这是什么、为什么抓人；60–110 字；不得以「值得做」「可以做」「值得写」等评价词开头，全文也不要出现这类词。
+2. angle：必须以「可以考虑这样写：」开头（这几个字原样保留），用肯定句说清从哪起笔、补什么背景、落到哪；50–130 字；不出现「不要写」「别写」「别只写」这类否定指令。
+只输出 JSON：{"verdict":"…","angle":"…"}`;
+
+async function fixVoice(v: string, a: string, cfg: ReturnType<typeof llmConfig>): Promise<{ verdict?: string; angle?: string } | null> {
+  try {
+    return await chatJson<{ verdict?: string; angle?: string }>(`原判语：${v}\n原提示：${a}`, {
+      system: VOICE_FIX_SYSTEM,
+      model: cfg.model,
+      temperature: 0.2,
+      maxTokens: 600,
+    });
+  } catch {
+    return null;
+  }
 }
 
 export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemScore | null> {
@@ -182,15 +213,28 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
   // 结论是这张卡的主体：没有结论，卡片就只剩一个孤零零的分数，读的人不知道凭什么。
   // 这种情况按失败处理，下一轮重评，而不是把空结论写进库。
   // 模型爱把提示词的用词当开头抄一遍（「为什么值得看一眼：…」），卡片上不需要这层壳。
-  const verdictText = pruneVerdict(String(first.verdict ?? '').trim());
+  let verdictText = pruneVerdict(String(first.verdict ?? '').trim());
   if (!verdictText) throw new Error('模型没给结论（verdict 为空），按失败重评');
+  let angleText = first.angle ? String(first.angle).slice(0, 300) : undefined;
+
+  // 提示词里写了「不要用值得做开头 / 要用可以考虑这样写开头」，但模型只有六成遵守。
+  // 越界时不重打分（分数已经稳定），只花一次很小的调用把这两句改成编辑口吻。
+  if (radar === 'topic' && voiceNeedsFix(verdictText, angleText || '')) {
+    const fixed = await fixVoice(verdictText, angleText || '', cfg);
+    if (fixed) {
+      const v2 = String(fixed.verdict ?? '').trim();
+      const a2 = String(fixed.angle ?? '').trim();
+      if (v2 && !voiceNeedsFix(v2, '可以考虑这样写：')) verdictText = pruneVerdict(v2);
+      if (a2 && !voiceNeedsFix('', a2)) angleText = a2.slice(0, 300);
+    }
+  }
 
   return {
     radar,
     total,
     axes,
     verdict: verdictText.slice(0, 200),
-    angle: first.angle ? String(first.angle).slice(0, 300) : undefined,
+    angle: angleText,
     against: first.against ? String(first.against).slice(0, 300) : undefined,
     games: Array.isArray(first.games) ? first.games.filter(Boolean).map(String).slice(0, 6) : [],
     facts: input.facts ?? undefined,

@@ -6,7 +6,7 @@
 import { parseFeed, extractHtmlList, parseDate, stripHtml, mapJsonItems } from '../src/parsers.ts';
 import { extractRows } from '../src/adapters.ts';
 import { titleKey, urlKey, jaccard, similarity } from '../src/db.ts';
-import { prefilter } from '../src/score.ts';
+import { prefilter, voiceNeedsFix } from '../src/score.ts';
 import { fillTemplate } from '../src/adapters.ts';
 import { looksSame } from '../src/steam.ts';
 import { matchAnchors, titleMatches } from '../src/bili.ts';
@@ -17,6 +17,7 @@ import { BILI_SIGNAL, DOM_QUIRK_QUOTA, DOMESTIC_MEDIA, MILESTONE_QUOTA, SOCIAL_W
 import { readFileSync } from 'node:fs';
 import { isBlockedPublisher, isMajorPublisher } from '../src/config.ts';
 import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
+
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
 import { biliLine } from '../src/heat.ts';
 import { execFileSync } from 'node:child_process';
@@ -957,6 +958,13 @@ console.log('\n[25] 仓库个人信息自检');
   const bad = [...new Set(emails.split('\n').map((x) => x.trim()).filter(Boolean))].filter((x) => !allow.test(x) && !placeholder.has(x));
   ok('仓库跟踪文件里没有个人邮箱', bad.length === 0, bad.slice(0, 5).join(', '));
 }
+
+
+// 判语/选题提示口吻校验（score.ts voiceNeedsFix）
+ok('口吻：旧评审腔判语要被识别', voiceNeedsFix('值得做，这是……', '可以考虑这样写：……') === true);
+ok('口吻：旧「别写」提示要被识别', voiceNeedsFix('一个玩家把角色练到 100 级后献祭了。', '别写「删号」，写「祭天」') === true);
+ok('口吻：新格式判语+提示通过', voiceNeedsFix('一个玩家花 92 小时把角色练到 100 级，然后把它献祭了。', '可以考虑这样写：从原帖写起……') === false);
+ok('口吻：判语里出现「值得做」也要被识别', voiceNeedsFix('这题值得做，因为有反差。', '可以考虑这样写：从原帖写起。') === true);
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);
