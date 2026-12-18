@@ -943,24 +943,38 @@ console.log('\n[24] 飞书订阅推送 notify');
   ok('notify：停用的人被跳过', res2.sent === 0 && res2.skipped === 1);
 }
 
-// 真实启动一次 CLI，覆盖纯函数测试看不到的参数和作用域错误。
+// 运行实际 CLI，替换打分入口，直接检查进队列前收到的参数。
 {
-  const { rmSync } = await import('node:fs');
+  const { isDeepStrictEqual } = await import('node:util');
   const dir = mkdtempSync(join(tmpdir(), 'score-cli-'));
-  const score = (...args) => spawnSync(process.execPath, ['--no-warnings', 'src/cli.ts', 'score', ...args], {
+  const script = `
+    import { mock } from 'node:test';
+    const pipeline = await import('./src/pipeline.ts');
+    mock.module('./src/pipeline.ts', { namedExports: {
+      ...pipeline, recordRun() {},
+      scorePending({ radar, limit, ids }) { console.log(JSON.stringify({ radar, limit, ids })); },
+    } });
+    await import('./src/cli.ts');
+  `;
+  const score = (...args) => spawnSync(process.execPath, [
+    '--no-warnings', '--experimental-test-module-mocks', '--input-type=module', '-e', script, '--', 'src/cli.ts', 'score', ...args,
+  ], {
     cwd: new URL('..', import.meta.url), encoding: 'utf8',
     env: { ...process.env, RADAR_DATA_DIR: dir, LLM_API_KEY: '' },
   });
+  function checkArgs(name, args, expected) {
+    const r = score(...args);
+    const calls = r.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    ok(name, r.status === 0 && isDeepStrictEqual(calls, expected), r.stderr || r.stdout);
+  }
   try {
-    const all = score();
-    ok('score：不传 limit 时两个雷达都能启动', all.status === 0 && all.stdout.split('跳过打分').length === 3, all.stderr);
-    const one = score('--radar=topic', '--limit=1');
-    ok('score：显式限额且只跑选题', one.status === 0 && one.stdout.split('跳过打分').length === 2, one.stderr);
-    const ids = score('--radar=game', '--ids=17,488');
-    ok('score：指定 ID 可单独重打', ids.status === 0 && ids.stdout.includes('跳过打分'), ids.stderr);
-    for (const arg of ['--ids=', '--ids=17,abc', '--ids=0']) {
+    checkArgs('score：普通上限', [], [{ radar: 'topic', limit: 240 }, { radar: 'game', limit: 280 }]);
+    checkArgs('score：轻量上限', ['--mode=light'], [{ radar: 'topic', limit: 100 }, { radar: 'game', limit: 80 }]);
+    checkArgs('score：显式上限优先', ['--mode=light', '--radar=topic', '--limit=1'], [{ radar: 'topic', limit: 1 }]);
+    checkArgs('score：只重打指定 ID', ['--radar=game', '--ids=17,488'], [{ radar: 'game', limit: 2, ids: [17, 488] }]);
+    for (const arg of ['--ids', '--ids=', '--ids=17,abc', '--ids=0']) {
       const invalid = score(arg, '--limit=1');
-      ok(`score：${arg} 拒绝执行，不退回普通队列`, invalid.status === 1 && invalid.stderr.includes('--ids') && !invalid.stdout.includes('跳过打分'));
+      ok(`score：${arg} 拒绝执行，不退回普通队列`, invalid.status === 1 && invalid.stderr.includes('--ids') && !invalid.stdout);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
