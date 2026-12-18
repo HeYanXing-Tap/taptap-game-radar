@@ -20,7 +20,7 @@ import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
 import { biliLine } from '../src/heat.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -941,6 +941,30 @@ console.log('\n[24] 飞书订阅推送 notify');
   ok('notify：runNotify --dry 不发送、统计正确', res.sent === 1 && res.failed === 0 && res.dry === true && res.skipped === 0, JSON.stringify({ sent: res.sent, failed: res.failed, skipped: res.skipped }));
   const res2 = await n.runNotify({ dry: true, dataDir: dir, subs: [{ name: '停用', email: 'notify-selftest-off@example.com', enabled: false, topic: true, game: true, social: true }], log: () => {} });
   ok('notify：停用的人被跳过', res2.sent === 0 && res2.skipped === 1);
+}
+
+// 真实启动一次 CLI，覆盖纯函数测试看不到的参数和作用域错误。
+{
+  const { rmSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'score-cli-'));
+  const score = (...args) => spawnSync(process.execPath, ['--no-warnings', 'src/cli.ts', 'score', ...args], {
+    cwd: new URL('..', import.meta.url), encoding: 'utf8',
+    env: { ...process.env, RADAR_DATA_DIR: dir, LLM_API_KEY: '' },
+  });
+  try {
+    const all = score();
+    ok('score：不传 limit 时两个雷达都能启动', all.status === 0 && all.stdout.split('跳过打分').length === 3, all.stderr);
+    const one = score('--radar=topic', '--limit=1');
+    ok('score：显式限额且只跑选题', one.status === 0 && one.stdout.split('跳过打分').length === 2, one.stderr);
+    const ids = score('--radar=game', '--ids=17,488');
+    ok('score：指定 ID 可单独重打', ids.status === 0 && ids.stdout.includes('跳过打分'), ids.stderr);
+    for (const arg of ['--ids=', '--ids=17,abc', '--ids=0']) {
+      const invalid = score(arg, '--limit=1');
+      ok(`score：${arg} 拒绝执行，不退回普通队列`, invalid.status === 1 && invalid.stderr.includes('--ids') && !invalid.stdout.includes('跳过打分'));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log('\n[25] 仓库个人信息自检');
