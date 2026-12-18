@@ -21,7 +21,7 @@ import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
 import { biliLine } from '../src/heat.ts';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -1016,6 +1016,35 @@ console.log('\n[26] 选题口吻清洗：四个窗口共用一次额度（临时
   }
 }
 
+// 在临时目录运行真正的摘要入口，不读写本地的榜单和数据库。
+{
+  const dir = mkdtempSync(join(tmpdir(), 'health-report-'));
+  try {
+    mkdirSync(join(dir, 'scripts'));
+    copyFileSync(new URL('health-report.mjs', import.meta.url), join(dir, 'scripts', 'health-report.mjs'));
+    symlinkSync(new URL('../src', import.meta.url), join(dir, 'src'), 'junction');
+    const data = join(dir, 'public', 'data');
+    mkdirSync(data, { recursive: true });
+    const report = (social = false) => execFileSync(process.execPath, ['--no-warnings', 'scripts/health-report.mjs'], {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, SOCIAL_ONLY: String(social) },
+    });
+    const entries = Array.from({ length: 12 }, (_, i) => ({ item_id: i + 1, pass: i > 0, angle: '别写标题' }));
+    for (const days of [1, 3, 7]) {
+      writeFileSync(join(data, `topic-${days}.json`), JSON.stringify({ radar: 'topic', days, entries }));
+    }
+    const last = join(data, 'topic-14.json');
+    ok('摘要：缺少 14 天榜时说明检查不完整', report().includes('topic-14.json 缺失或格式不符'));
+    writeFileSync(last, JSON.stringify({ radar: 'topic', days: 7, entries }));
+    ok('摘要：窗口标记错误时不报告虚假的命中数', report().includes('本轮未能检查完整榜单'));
+    writeFileSync(last, JSON.stringify({ radar: 'topic', days: 14, entries }));
+    const summary = report();
+    ok('摘要：按稿件去重并统计过线数', summary.includes('检查 12 条，命中口吻规则 **12** 条，其中过线 11 条'));
+    ok('摘要：只列过线优先的前十个 ID', summary.includes('2、3、4、5、6、7、8、9、10、11。'));
+    ok('摘要：素材轮跳过选题检查', !report(true).includes('选题口吻'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);
