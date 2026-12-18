@@ -1,11 +1,13 @@
 import { exec } from './db.ts';
 import { board } from './pipeline.ts';
+import { topicWindow } from './export.ts';
+import { auditTopicVoice } from './topic-board.ts';
 import { fixGameVoice, fixVoice, gameVoiceNeedsFix, voiceNeedsFix } from './score.ts';
 import { llmConfig } from './config.ts';
 
 /**
  * 存量文字「去 AI 味」：只改展示层的 verdict / angle，不动分数、不动排序、不动时间。
- * 范围 = 看板会露面的那批（选题近 3 天榜、重点游戏 14 天池）；没改到的下次跑再看。
+ * 选题覆盖看板所有窗口，跨窗口只改一次。没改到的下次跑再看。
  */
 export async function polishVoice(opts: { radar: 'topic' | 'game'; limit?: number; dry?: boolean }): Promise<{
   checked: number;
@@ -21,13 +23,12 @@ export async function polishVoice(opts: { radar: 'topic' | 'game'; limit?: numbe
   let failed = 0;
 
   if (opts.radar === 'topic') {
-    const rows = board('topic', { days: 3, limit: 400, onlyPassing: false });
-    checked = rows.length;
-    for (const r of rows) {
+    const audit = auditTopicVoice(topicWindow);
+    checked = audit.checked;
+    for (const r of audit.pending) {
       if (tried >= limit) break;
       const v0 = r.verdict ?? '';
       const a0 = r.angle ?? '';
-      if (!voiceNeedsFix(v0, a0)) continue;
       tried++;
       const out = await fixVoice(v0, a0, cfg);
       const v = String(out?.verdict ?? '').trim();
