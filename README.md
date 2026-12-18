@@ -114,6 +114,8 @@ npm run collect -- --force     # 只抓取，忽略缓存
 npm run prescreen -- --days=2  # 只做标题粗排
 npm run score -- --radar=topic --limit=30 --days=3
 npm run score -- --all         # 跳过预筛门槛，全部细评（贵，调试用）
+node scripts/health-report.mjs # 离线检查已导出的选题口吻和本地信源健康，不调用模型
+node src/cli.ts polish --radar=topic --limit=20  # 调模型改写最多 20 条入榜选题，不改分
 npm run digest                 # 只出日报
 npm run status                 # 数据概览 + 每个信源的健康度
 node src/cli.ts hot            # 当前热点（命令行看）
@@ -128,6 +130,12 @@ crontab -e
 ```
 
 ---
+
+### 看板上还有旧口吻怎么办
+
+全量和轻量任务结束后，打开 GitHub Actions 的运行摘要，查看「选题口吻」。检查覆盖 1、3、7、14 天四张榜，同一条稿件只算一次。摘要会列出命中现有规则的总数、过线数和最多 10 个稿件 ID。仅更新推特素材时跳过。
+
+需要批量改写时，手动运行 `daily-radar`，选择 `light` 并勾选 `polish`。这会调用模型，先清洗存量选题（过线优先，最多 300 条）和游戏速览（最多 40 条），再执行日常更新。清洗只改判语和选题提示。新入榜或改写后仍未通过检查的稿件，会留在本轮摘要里。
 
 ## 跑在哪：本地 / GitHub Actions
 

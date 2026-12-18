@@ -15,6 +15,7 @@ import { allSources } from './sources.ts';
 import { buildWeeklyArchive } from './archive.ts';
 import { db, exec, q } from './db.ts';
 import { displayScore, diversify } from './rank.ts';
+import { TOPIC_DAYS } from './topic-board.ts';
 import type { Radar } from './types.ts';
 
 const OUT = join(APP_ROOT, 'public', 'data');
@@ -428,6 +429,20 @@ export async function prefetchExportMedia(hype?: Map<string, HypeHit>): Promise<
   return covers + picks.filter((f) => f.image).length;
 }
 
+/** 看板和存量清洗共用同一批选题。衰减只影响展示，过线仍看原始分。 */
+export function topicWindow(days: number) {
+  const all = board('topic', { days, limit: 400, onlyPassing: false });
+  const now = Date.now();
+  const scored = all
+    .filter((e) => e.total >= 55)
+    .map((e) => ({ ...e, display_score: displayScore(e, now) }));
+  scored.sort((a, b) => b.display_score - a.display_score || b.total - a.total);
+  // 同游戏前 15 名 ≤2、整榜 ≤5。限流后不再重排，免得把顺延的稿件推回前排。
+  return diversify(scored)
+    .slice(0, 150)
+    .map((e) => ({ ...e, pass: e.total >= thresholdFor('topic', e.tier) }));
+}
+
 export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<string, number>> {
   mkdirSync(OUT, { recursive: true });
 
@@ -452,7 +467,7 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
   const takenAppids = new Set<string>();
   let fresh: ReturnType<typeof buildFreshPicks> = [];
 
-  for (const days of [1, 3, 7, 14]) {
+  for (const days of TOPIC_DAYS) {
     for (const radar of ['topic', 'game'] as Radar[]) {
       // 重点游戏按「作品」建池（ignoreWindow），四个窗口内容一模一样、以前白写 4 份（≈1MB）。
       // 只保留 game-14.json：前端、日报、订阅都只认这一份。选题的 4 个窗口保留。
@@ -461,14 +476,11 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
       // 否则作品队列常常只有两三条，看着像坏了。
       // 重点游戏按「作品」建池：忽略稿子时间窗，否则三个月前写过、但明年才发售的
       // 作品会被时间窗切掉，抢跑池就空了。选题仍然按发布时间看。
-      const all =
-        radar === 'game'
-          ? board('game', { days, limit: 5000, onlyPassing: false, ignoreWindow: true })
-          : board('topic', { days, limit: 400, onlyPassing: false });
       const isWatch = (e: { appid?: number | null }) => !!e.appid && watch.has(String(e.appid));
 
       let entries: Array<Record<string, unknown>>;
       if (radar === 'game') {
+        const all = board('game', { days, limit: 5000, onlyPassing: false, ignoreWindow: true });
         // 重点游戏不再「一张榜按分数排」：分三池，每天各取固定名额（见 src/pools.ts）。
         const pools = buildPools(all, { growth, hype }, watch);
         markNewPools(pools.all);
@@ -492,21 +504,7 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
             pass: !!e.stage,
           }));
       } else {
-        // 选题仍按五轴分 + 门槛，只是把没过门槛的一并带出来给「含未过门槛」开关用。
-        // 时间衰减只写进 display_score（排序与展示都看它），库里的 total 不动。
-        // 前端卡片仍显示原始选题分——界面保持干净，排序由发布时间自己解释。
-        const now = Date.now();
-        const scored = all
-          .filter((e) => e.total >= 55)
-          .map((e) => ({ ...e, display_score: displayScore(e, now) }));
-        // 先按衰减分排，再做多样性限流（同游戏前 15 名 ≤2、整榜 ≤5，超额顺延）。
-        scored.sort((a, b) => b.display_score - a.display_score || b.total - a.total);
-        entries = diversify(scored)
-          .slice(0, 150)
-          .map((e) => ({
-            ...e,
-            pass: e.total >= thresholdFor(radar, e.tier),
-          }));
+        entries = topicWindow(days);
       }
 
       // 重点游戏按池顺序输出（抢跑 → 首发 → 黑马 → watch），这样前端不用再排一遍；

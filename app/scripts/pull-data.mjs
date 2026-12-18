@@ -15,7 +15,7 @@
  *   node scripts/pull-data.mjs --if-missing  只在 stats.json 不存在时执行（npm start 用）
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +35,7 @@ const FALLBACK_FILES = [
   'digest-history.json',
   'digests.json',
   'archive-weekly.json',
+  'weekly-picks.json',
   'hot.json',
   'mustknow.json',
   'rising.json',
@@ -45,6 +46,9 @@ const FALLBACK_FILES = [
   'topic-7.json',
   'topic-14.json',
   'game-14.json',
+  'social-24.json',
+  'social-48.json',
+  'social-72.json',
 ];
 
 function pagesBase() {
@@ -93,18 +97,50 @@ async function main() {
   let skipped = 0;
   const failed = [];
   let note = '';
+  const images = new Set();
   for (const name of files) {
+    if (typeof name !== 'string' || !/^[\w-]+\.json$/.test(name)) continue;
     const target = join(OUT, name);
-    if (!FORCE && existsSync(target)) {
-      skipped += 1;
-      continue;
-    }
+    const cached = !FORCE && existsSync(target);
     try {
-      const body = await getJson(`${base}/data/${name}?ts=${Date.now()}`);
+      const body = cached ? null : await getJson(`${base}/data/${name}?ts=${Date.now()}`);
+      if (name === 'game-14.json') {
+        // 写入前校验，避免上游的残缺响应覆盖本地好榜单或中断启动。
+        const { entries, fresh = [] } = JSON.parse(body ?? readFileSync(target, 'utf8'));
+        if (!Array.isArray(entries) || !Array.isArray(fresh)) throw new Error('游戏榜缺少条目列表');
+        const games = [...entries, ...fresh];
+        if (games.some((e) => !e || typeof e !== 'object' || Array.isArray(e))) throw new Error('游戏榜条目无效');
+        for (const entry of games) images.add(entry.image);
+      }
+      if (cached) {
+        skipped++;
+        continue;
+      }
       writeFileSync(target, body);
       got += 1;
     } catch (e) {
       failed.push(`${name}（${e instanceof Error ? e.message : e}）`);
+    }
+  }
+
+  // manifest 只列 JSON。游戏卡片中由本站托管的封面也要带回本地，不访问外部图床。
+  for (const path of images) {
+    if (typeof path !== 'string' || !/^data\/covers\/[a-f0-9]{16}\.(jpg|png|webp|gif)$/.test(path)) continue;
+    const target = join(APP, 'public', path);
+    if (!FORCE && existsSync(target)) {
+      skipped++;
+      continue;
+    }
+    try {
+      const res = await fetch(`${base}/${path}`, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) throw new Error('封面不可用');
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (!bytes.length || bytes.length > 3 * 1024 * 1024) throw new Error('封面大小异常');
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, bytes);
+      got++;
+    } catch {
+      failed.push(path);
     }
   }
 
