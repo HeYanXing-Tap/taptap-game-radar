@@ -21,7 +21,7 @@ import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
 import { biliLine } from '../src/heat.ts';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -974,6 +974,77 @@ ok('口吻：游戏速览里的「标的/优先级」要被识别', gameVoiceNee
 ok('口吻：游戏速览「值得一看」要被识别', gameVoiceNeedsFix('为什么值得一看：Steam 商店页已上线。') === true);
 ok('口吻：干净的事实速览不该被误判', gameVoiceNeedsFix('Steam 评价 13270 条；B站最高 93.3 万播放；即将发售。') === false);
 
+console.log('\n[26] 选题口吻清洗：四个窗口共用一次额度（临时库，模拟模型回复）');
+{
+  const dir = mkdtempSync(join(tmpdir(), 'polish-'));
+  const script = `
+    const { exec, q } = await import('./src/db.ts');
+    const { polishVoice } = await import('./src/polish.ts');
+    exec("INSERT INTO sources (id,name,role,region,type,url,tier) VALUES ('test','test','media','cn','rss','',2)");
+    for (const [id, age, total] of [[1,0,60],[2,5,80],[3,10,79],[4,16,90],[5,0,50],[6,0,82]]) {
+      const at = new Date(Date.now() - age * 86400000).toISOString();
+      exec("INSERT INTO items (id,source_id,url,url_key,title,title_key,fetched_at) VALUES (?,'test',?,?,?,?,?)",
+        id, String(id), String(id), '稿件' + id, String(id), at);
+      exec("INSERT INTO scores (item_id,radar,total,verdict,angle,axes_json,scored_at) VALUES (?,'topic',?,?,?,'[]',?)",
+        id, total, '原文' + id, id === 6 ? '可以考虑这样写：从玩家讲起。' : '别写标题', at);
+    }
+    const calls = [];
+    globalThis.fetch = async (_, init) => {
+      const msg = JSON.parse(init.body).messages.at(-1).content;
+      calls.push(msg.match(/原文(\\d+)/)[1]);
+      const content = JSON.stringify({ verdict: '改后', angle: '可以考虑这样写：从玩家讲起。' });
+      return Response.json({ choices: [{ message: { content } }] });
+    };
+    const snapshot = () => q('SELECT item_id,total,axes_json,scored_at FROM scores ORDER BY item_id');
+    const before = snapshot();
+    const first = await polishVoice({ radar: 'topic', limit: 2 });
+    const second = await polishVoice({ radar: 'topic' });
+    const changed = q("SELECT item_id FROM scores WHERE verdict='改后' ORDER BY item_id").map(r => r.item_id);
+    console.log(JSON.stringify({ first, second, changed, calls, stable: JSON.stringify(before) === JSON.stringify(snapshot()) }));
+  `;
+  try {
+    const raw = execFileSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', script], {
+      cwd: new URL('..', import.meta.url), encoding: 'utf8',
+      env: { ...process.env, RADAR_DATA_DIR: dir, LLM_API_KEY: 'offline', LLM_BASE_URL: 'https://offline.invalid' },
+    });
+    const r = JSON.parse(raw.trim().split('\n').pop());
+    ok('清洗：先处理 7 天和 14 天窗口的过线稿', r.first.fixed === 2 && r.calls.slice(0, 2).join() === '2,3', raw);
+    ok('清洗：跨窗口去重，跳过合规稿、窗口外和未上榜稿', r.first.checked === 4 && r.calls.length === 3 && r.changed.join() === '1,2,3', raw);
+    ok('清洗：续跑只补剩下的稿件，分数、轴分和时间不变', r.second.tried === 1 && r.stable, raw);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 在临时目录运行真正的摘要入口，不读写本地的榜单和数据库。
+{
+  const dir = mkdtempSync(join(tmpdir(), 'health-report-'));
+  try {
+    mkdirSync(join(dir, 'scripts'));
+    copyFileSync(new URL('health-report.mjs', import.meta.url), join(dir, 'scripts', 'health-report.mjs'));
+    symlinkSync(new URL('../src', import.meta.url), join(dir, 'src'), 'junction');
+    const data = join(dir, 'public', 'data');
+    mkdirSync(data, { recursive: true });
+    const report = (social = false) => execFileSync(process.execPath, ['--no-warnings', 'scripts/health-report.mjs'], {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, SOCIAL_ONLY: String(social) },
+    });
+    const entries = Array.from({ length: 12 }, (_, i) => ({ item_id: i + 1, pass: i > 0, angle: '别写标题' }));
+    for (const days of [1, 3, 7]) {
+      writeFileSync(join(data, `topic-${days}.json`), JSON.stringify({ radar: 'topic', days, entries }));
+    }
+    const last = join(data, 'topic-14.json');
+    ok('摘要：缺少 14 天榜时说明检查不完整', report().includes('topic-14.json 缺失或格式不符'));
+    writeFileSync(last, JSON.stringify({ radar: 'topic', days: 7, entries }));
+    ok('摘要：窗口标记错误时不报告虚假的命中数', report().includes('本轮未能检查完整榜单'));
+    writeFileSync(last, JSON.stringify({ radar: 'topic', days: 14, entries }));
+    const summary = report();
+    ok('摘要：按稿件去重并统计过线数', summary.includes('检查 12 条，命中口吻规则 **12** 条，其中过线 11 条'));
+    ok('摘要：只列过线优先的前十个 ID', summary.includes('2、3、4、5、6、7、8、9、10、11。'));
+    ok('摘要：素材轮跳过选题检查', !report(true).includes('选题口吻'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass} 通过 / ${fail
 } 失败\n`);
