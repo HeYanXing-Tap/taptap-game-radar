@@ -642,6 +642,73 @@ console.log('\n[封面] 缓存命中但盘上没文件时要重下 · 失败负�
   ok('空路径 → false', coverFileExists('', dir) === false);
 }
 
+console.log('\n[看板启动] 本地空库有快照时要读已下载的榜单');
+{
+  const { runInNewContext } = await import('node:vm');
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  // 运行真实启动代码，只模拟首屏的 DOM 和 HTTP 响应，记录发出的榜单请求。
+  async function firstBoard(local, snapshot) {
+    const requests = [];
+    const node = { addEventListener() {}, setAttribute() {}, classList: { add() {}, toggle() {} } };
+    const document = { ...node, querySelector: () => node, querySelectorAll: () => [], getElementById: () => null };
+    await runInNewContext(app, {
+      document, window: node, location: { hash: '#game' }, console: { error() {} },
+      localStorage: { getItem: () => null, setItem() {} },
+      fetch: async (path) => {
+        requests.push(path);
+        const items = path === '/api/stats' ? local : path === 'data/stats.json' ? snapshot : null;
+        return { ok: items != null, status: 404, json: async () => ({ items }) };
+      },
+    });
+    return requests.find((u) => u.includes('/board?') || u === 'data/game-14.json');
+  }
+  ok('空库有快照 → 直接读四池', (await firstBoard(0, 42)) === 'data/game-14.json');
+  ok('本地已有条目 → 优先读实时 API', (await firstBoard(1, 42))?.startsWith('/api/board?'));
+  ok('空库无快照 → 保留本地空状态', (await firstBoard(0, null))?.startsWith('/api/board?'));
+  ok('Pages 无本地 API → 仍读静态数据', (await firstBoard(null, 42)) === 'data/game-14.json');
+}
+
+{
+  const { readdirSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'pull-data-'));
+  try {
+    mkdirSync(join(dir, 'scripts'));
+    copyFileSync(new URL('./pull-data.mjs', import.meta.url), join(dir, 'scripts/pull-data.mjs'));
+    const script = `
+      const image = 'data/covers/1234567890abcdef.webp';
+      globalThis.fetch = async (url) => {
+        const path = new URL(url).pathname;
+        if (path === '/data/manifest.json') return Response.json({ files: ['stats.json','game-14.json'] });
+        if (path === '/data/stats.json') return Response.json({ items: 2 });
+        if (path === '/data/game-14.json' && process.env.BAD_GAME) return new Response(process.env.BAD_GAME);
+        if (path === '/data/game-14.json') return Response.json({
+          entries: [{ image }, { image: 'https://elsewhere.invalid/x.jpg' }],
+          fresh: [{ image }, { image: 'data/covers/../other.jpg' }],
+        });
+        console.log('请求 ' + path);
+        return new Response('test', { headers: { 'content-type': 'image/webp' } });
+      };
+      await import('./scripts/pull-data.mjs');
+    `;
+    const raw = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, PAGES_URL: 'https://offline.invalid' },
+    });
+    ok('预览：只下载一次站内封面，跳过外链和非法路径', raw.split('请求 ').length === 2 &&
+      readdirSync(join(dir, 'public/data/covers')).join() === '1234567890abcdef.webp', raw);
+    const file = join(dir, 'public/data/game-14.json');
+    const saved = readFileSync(file, 'utf8');
+    for (const bad of ['{oops', '{}', '{"entries":[null]}']) {
+      const retry = spawnSync(process.execPath, ['--input-type=module', '-e', script, '--', 'pull-data.mjs', '--force'], {
+        cwd: dir, encoding: 'utf8', env: { ...process.env, PAGES_URL: 'https://offline.invalid', BAD_GAME: bad },
+      });
+      ok(`预览：坏榜单 ${bad} 不覆盖原快照、不阻断启动`, retry.status === 0 && retry.stdout.includes('失败 1 个') &&
+        readFileSync(file, 'utf8') === saved, retry.stderr);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 console.log('\n[发布门禁] 缺文件 / 空数据 / 坏 JSON 都必须被挡住');
 {
   const { checkPublish } = await import('./check-publish.mjs');

@@ -287,12 +287,13 @@ function failBox(el, err, retry) {
  * 两种运行方式：
  *  - 本地：有 node 服务，走 /api/*
  *  - 静态：部署在 GitHub Pages 之类的地方，走预先生成的 /data/*.json
- * 启动时探一下 /api/stats 就知道自己在哪种模式。
+ * npm start 首次运行时也会建一个空库，优先展示已经下载的静态榜单。
  */
 async function detectMode() {
   try {
-    await api('/api/stats');
-    state.static = false;
+    const local = await api('/api/stats');
+    const snapshot = local.items === 0 ? await apiCached(DATA('stats')).catch(() => null) : null;
+    state.static = snapshot?.items > 0;
   } catch {
     state.static = true;
   }
@@ -302,7 +303,7 @@ async function detectMode() {
 const DATA = (name) => `data/${name}.json`;
 
 async function getStats() {
-  return state.static ? api(DATA('stats')) : api('/api/stats');
+  return state.static ? apiCached(DATA('stats')) : api('/api/stats');
 }
 
 /**
