@@ -52,7 +52,7 @@
 
 ```bash
 cd app
-npm test                                # 基线：313 通过 / 0 失败
+npm test                                # 基线：353 通过 / 0 失败
 npm start                               # http://localhost:7318，无本地数据自动拉线上
 node src/cli.ts                         # 看全部命令
 node scripts/merge-sources.mjs --check  # 信源清单校验
@@ -80,7 +80,7 @@ node scripts/merge-sources.mjs --check  # 信源清单校验
 - PR 正文用这个模板：
   - **问题**：哪里不对 / 哪里能更好，给证据（数字 / 截图 / 日志）
   - **改了什么**：文件清单 + 关键决定 + 为什么选这个方案
-  - **验证**：命令 + 输出摘要（如 `npm test → 313 通过`）、跑过的样例、截图
+  - **验证**：命令 + 输出摘要（如 `npm test → 353 通过`）、跑过的样例、截图
   - **风险 / 回滚**：最坏会怎样、怎么退
   - **未做 / 需要 lead 的**：没验证的、要云端跑的、要口径确认的
 - lead 会：看 diff 与验证证据 → 评论 / 要你补 → 合并 → 合并后跑一轮云端验证 → 更新本文件「当前状态」。
@@ -89,7 +89,7 @@ node scripts/merge-sources.mjs --check  # 信源清单校验
 
 ## 当前状态（2026-12-18）
 
-- HEAD `e089636`；`npm test` **313 通过 / 0 失败**。
+- HEAD `f92f4cd`；`npm test` **353 通过 / 0 失败**。
 - 定时：`daily.yml` — `23 21 * * *` 全量（北京 05:23）、`17 4 * * *` 轻量（北京 12:17）、`7 */6 * * *` social（每 6 小时）。
 - 手动：`gh workflow run daily.yml`，inputs：
   - `mode=full|light|social`
@@ -102,19 +102,20 @@ node scripts/merge-sources.mjs --check  # 信源清单校验
   - **推特素材（social）**：`social-24/48/72.json`；配额、去重、`is_mainstream_aaa` 降权、`cn_exclusive` 等都在 `social.ts`。
   - **飞书订阅早报**：`notify.ts`；**不要动 notify 的隐私逻辑**（邮箱哈希、脱敏日志、扫描测试）。
 - 最近改动（倒序）：
+  - 12-18 外部 agent 的 4 个 PR（#1 口吻清洗覆盖 1/3/7/14 天 + job summary 报待复核；#2 `--ids` 严格校验、独立 score 默认限额修复；#3 空库预览用已下载看板 + 站内封面；#4 发布前按运行模式做数据门禁）
   - 12-17 口吻重做（`prompts/voice.md` 共享；`angle` 加「可以考虑这样写：」；`polish.ts` 存量清洗 263+40 条）
   - 12-17 架构效率：预筛前移、两处窗口去重、cluster 并发、导出不再联网（`prefetch-export`）
   - 12-16 创意新游三规则 + 黑名单 521
   - 12-16 飞书订阅早报上线
 - 已知小尾巴：
-  - topic 还有 2 条旧口吻没洗干净（item 32210、30752），下次 `polish=true` 自动再试。
+  - topic 的 3 天榜还有 2 条旧口吻（item 32210、30752）；7/14 天旧窗口另有 32 条待清。手动跑 `mode=light` + 勾选 `polish`（topic 300 / game 40）会自动再试，Actions 运行摘要的「选题口吻」区可复核。
   - 其余历史细节见 `docs/archive/handoff.md`。
 
 ## 可以看的方向（不是任务清单，自己判断 + 先给证据）
 
 - 前端 `app/public/app.js`（2082 行）：可读性、键盘可达性、移动端细节。
 - `src/social.ts`（1350 行）：去重 / 合并 / 配额是否还能收紧。
-- 测试：313 条偏逻辑，缺一些边界与回归样本。
+- 测试：353 条偏逻辑，缺一些边界与回归样本。
 - 提示词一致性：`prescreen.ts` / `score.ts` / `social.ts` 都会把 `prompts/voice.md` 拼在 system prompt 后面；新增的「写给人看的文字」提示词也要带上它。
 - 成本 / 耗时：云端一轮约 30 分钟，花钱在细评；先量再改。
 
