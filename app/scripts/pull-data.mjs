@@ -15,7 +15,7 @@
  *   node scripts/pull-data.mjs --if-missing  只在 stats.json 不存在时执行（npm start 用）
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +35,7 @@ const FALLBACK_FILES = [
   'digest-history.json',
   'digests.json',
   'archive-weekly.json',
+  'weekly-picks.json',
   'hot.json',
   'mustknow.json',
   'rising.json',
@@ -45,6 +46,9 @@ const FALLBACK_FILES = [
   'topic-7.json',
   'topic-14.json',
   'game-14.json',
+  'social-24.json',
+  'social-48.json',
+  'social-72.json',
 ];
 
 function pagesBase() {
@@ -94,6 +98,7 @@ async function main() {
   const failed = [];
   let note = '';
   for (const name of files) {
+    if (typeof name !== 'string' || !/^[\w-]+\.json$/.test(name)) continue;
     const target = join(OUT, name);
     if (!FORCE && existsSync(target)) {
       skipped += 1;
@@ -105,6 +110,32 @@ async function main() {
       got += 1;
     } catch (e) {
       failed.push(`${name}（${e instanceof Error ? e.message : e}）`);
+    }
+  }
+
+  // manifest 只列 JSON。游戏卡片中由本站托管的封面也要带回本地，不访问外部图床。
+  const game = join(OUT, 'game-14.json');
+  if (existsSync(game)) {
+    const { entries, fresh } = JSON.parse(readFileSync(game, 'utf8'));
+    const images = new Set([...entries, ...(fresh ?? [])].map((e) => e.image));
+    for (const path of images) {
+      if (typeof path !== 'string' || !/^data\/covers\/[a-f0-9]{16}\.(jpg|png|webp|gif)$/.test(path)) continue;
+      const target = join(APP, 'public', path);
+      if (!FORCE && existsSync(target)) {
+        skipped++;
+        continue;
+      }
+      try {
+        const res = await fetch(`${base}/${path}`, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) throw new Error('封面不可用');
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (!bytes.length || bytes.length > 3 * 1024 * 1024) throw new Error('封面大小异常');
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, bytes);
+        got++;
+      } catch {
+        failed.push(path);
+      }
     }
   }
 
