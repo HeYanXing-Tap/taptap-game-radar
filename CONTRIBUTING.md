@@ -2,6 +2,8 @@
 
 这是给 TapTap 游戏编辑用的内部工具：每天抓一轮信源，产出两份队列——**值得做的选题** 和 **值得关注的游戏**。目标只有一个：让编辑每天少花一小时翻信息，多花一小时写东西。
 
+> **外部协作 agent**：先读根目录 [`AGENTS.md`](AGENTS.md)（项目速查 + 当前状态 + 双向协作协议）。
+
 ## 它长什么样
 
 ```
@@ -9,7 +11,7 @@ app/src/            采集、打分、分池、导出（Node 24 直跑 TS，零�
 app/sources.d/      信源定义，一个源一个 json —— 加信源只需要改这里
 app/src/prompts/    模型提示词 —— 口径调优的主战场
 app/public/         看板前端（原生 JS，无框架）
-docs/               线上页面（GitHub Pages 从 main:/docs 出，由 Actions 生成，不用手改）
+docs/               归档文档与截图；线上页面从 gh-pages 分支发布（由 Actions 生成，不用手改）
 .github/workflows/  每天两次自动跑
 ```
 
