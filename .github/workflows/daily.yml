@@ -219,6 +219,12 @@ jobs:
           RADAR_REPO: ${{ github.repository }}
         run: node --disable-warning=ExperimentalWarning src/cli.ts export
 
+      # 先查本轮产物，避免 gh-pages 上一版的同名文件掩盖漏导出。合并后仍查整站。
+      - name: 检查本轮看板数据
+        env:
+          CHECK_SCOPE: ${{ env.SOCIAL_ONLY == 'true' && 'social' || inputs.ids != '' && 'radar' || 'all' }}
+        run: node app/scripts/check-publish.mjs app/public "$CHECK_SCOPE"
+
       # 飞书订阅早报：读《游戏雷达订阅名单》多维表格 → 按每人勾选的栏目发私信。
       # 失败不拖垮数据轮次（continue-on-error），发送记录写在 radar.db 的 notify_log 里随缓存走。
       - name: 飞书订阅早报（notify）

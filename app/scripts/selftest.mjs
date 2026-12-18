@@ -724,16 +724,48 @@ console.log('\n[发布门禁] 缺文件 / 空数据 / 坏 JSON 都必须被挡�
   const good = {
     'index.html': '<html>' + 'x'.repeat(400) + '</html>',
     'app.js': 'x'.repeat(2000),
+    'style.css': 'body { margin: 0 }',
+    'data/stats.json': { items: 1, generated_at: '2026-12-18T01:00:00Z' },
+    'data/sources.json': [{ id: 'test' }],
     'data/game-14.json': { radar: 'game', days: 14, entries: [{ id: 1 }], fresh: [] },
+    'data/topic-1.json': { radar: 'topic', days: 1, entries: [] },
+    'data/topic-3.json': { radar: 'topic', days: 3, entries: [] },
+    'data/topic-7.json': { radar: 'topic', days: 7, entries: [] },
     'data/topic-14.json': { radar: 'topic', days: 14, entries: [{ id: 1 }] },
     'data/archive-weekly.json': [{ key: 'w1', label: '第 1 周' }],
-    'data/social-72.json': { win: 72, entries: [] },
-    'data/social-24.json': { win: 24, entries: [] },
-    'data/social-48.json': { win: 48, entries: [] },
+    'data/social-72.json': { window_hours: 72, entries: [] },
+    'data/social-24.json': { window_hours: 24, entries: [] },
+    'data/social-48.json': { window_hours: 48, entries: [] },
     'data/weekly-picks.json': { topics: [], games: [] },
   };
   const dGood = mk(good);
   ok('齐全的发布目录 → 通过', checkPublish(dGood).length === 0, checkPublish(dGood).join('; '));
+  const socialOnly = mk(Object.fromEntries(Object.entries(good).filter(([k]) => k.startsWith('data/social-'))));
+  const mainOnly = mk(Object.fromEntries(Object.entries(good).filter(([k]) => !k.startsWith('data/social-'))));
+  ok('素材轮只查本轮产出的三个窗口', checkPublish(socialOnly, 'social').length === 0);
+  ok('定向重打不要求生成素材', checkPublish(mainOnly, 'radar').length === 0);
+  ok('最终发布目录仍需同时具备主站和素材', checkPublish(socialOnly).length > 0 && checkPublish(mainOnly).length > 0);
+  ok('不能靠上轮旧文件掩盖本轮缺失的窗口', checkPublish(mainOnly, 'social').length === 3 && checkPublish(socialOnly, 'radar').some((x) => x.includes('topic-3')));
+  const { unlinkSync } = await import('node:fs');
+  for (const name of ['style.css', 'data/stats.json', 'data/sources.json', 'data/topic-1.json', 'data/topic-3.json', 'data/topic-7.json']) {
+    const path = join(dGood, name);
+    unlinkSync(path);
+    ok(`缺 ${name} → 拦下`, checkPublish(dGood).includes(`缺少 ${name}`));
+    writeFileSync(path, typeof good[name] === 'string' ? good[name] : JSON.stringify(good[name]));
+  }
+  for (const [name, wrong] of [
+    ['data/topic-3.json', good['data/topic-7.json']],
+    ['data/social-48.json', good['data/social-24.json']],
+    ['data/game-14.json', good['data/topic-14.json']],
+    ['data/topic-14.json', { radar: 'topic', days: 14, entries: [] }],
+    ['data/sources.json', []],
+    ['data/stats.json', {}],
+  ]) {
+    const path = join(dGood, name);
+    writeFileSync(path, JSON.stringify(wrong));
+    ok(`${name} 内容或窗口错误 → 拦下`, checkPublish(dGood).some((x) => x.includes(name)));
+    writeFileSync(path, JSON.stringify(good[name]));
+  }
 
   const dNoGame = mk({ ...good, 'data/game-14.json': { entries: [] } });
   ok('game-14 为空 → 拦下', checkPublish(dNoGame).some((x) => x.includes('game-14')), checkPublish(dNoGame).join('; '));
@@ -744,7 +776,7 @@ console.log('\n[发布门禁] 缺文件 / 空数据 / 坏 JSON 都必须被挡�
   const dBadJson = mk({ ...good, 'data/topic-14.json': '{oops' });
   ok('坏 JSON → 拦下', checkPublish(dBadJson).some((x) => x.includes('不是合法 JSON')), checkPublish(dBadJson).join('; '));
 
-  const dNoSocial = mk({ ...good, 'data/social-72.json': { win: 72 } });
+  const dNoSocial = mk({ ...good, 'data/social-72.json': { window_hours: 72 } });
   ok('social 缺 entries → 拦下', checkPublish(dNoSocial).some((x) => x.includes('social-72')), checkPublish(dNoSocial).join('; '));
 
   const dEmptyApp = mk({ ...good, 'app.js': 'x' });

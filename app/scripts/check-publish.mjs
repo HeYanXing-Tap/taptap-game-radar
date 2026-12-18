@@ -4,12 +4,10 @@
 // 把 game/topic/存档/日报 的数据全抹掉了，站点 20 小时停在「载入中…」。
 // 光靠「发布后再 curl」不够——那时候坏产物已经在线上了。所以在这里先查一遍。
 //
-// 用法：node scripts/check-publish.mjs <发布目录>
+// 用法：node scripts/check-publish.mjs <目录> [all|social|radar]
 // 退出码：0 = 全部通过；1 = 有缺失或坏文件（并打印具体是哪一条）。
 //
-// 校验清单刻意写得「笨」：只看文件在不在、能不能 json.parse、里面有没有东西。
-// 不校验业务字段对不对——那是 selftest 的事，这里的职责只有一条：
-// 别把空文件或缺文件推上线。
+// 只检查页面依赖的文件、结构和窗口标记。分数、分池等业务规则由 selftest 负责。
 
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,40 +16,41 @@ import { join } from 'node:path';
 const STATIC_FILES = [
   ['index.html', 200],
   ['app.js', 1000],
+  ['style.css', 1],
 ];
 
-/** 数据文件：存在、可解析、非空（social 允许 0 条但结构必须对）。 */
+/** 短窗口可能没有新稿，保留原有 14 天榜单的非空检查。 */
 const DATA_FILES = [
   {
-    path: 'data/game-14.json',
-    check: (j) => Array.isArray(j?.entries) && j.entries.length > 0,
-    hint: 'entries 为空（重点游戏四池没有产出）',
+    path: 'data/stats.json',
+    check: (j) => Number.isInteger(j?.items) && j.items > 0 && Number.isFinite(Date.parse(j.generated_at)),
+    hint: '缺少有效的条目数或生成时间',
   },
   {
-    path: 'data/topic-14.json',
-    check: (j) => Array.isArray(j?.entries) && j.entries.length > 0,
-    hint: 'entries 为空（重点新闻没有产出）',
+    path: 'data/sources.json',
+    check: (j) => Array.isArray(j) && j.length > 0,
+    hint: '信源列表缺失或为空',
   },
+  {
+    path: 'data/game-14.json',
+    check: (j) => j?.radar === 'game' && j.days === 14 && Array.isArray(j.entries) && j.entries.length > 0 && Array.isArray(j.fresh),
+    hint: '重点游戏窗口错误、entries 为空或缺少 fresh 数组',
+  },
+  ...[1, 3, 7, 14].map((days) => ({
+    path: `data/topic-${days}.json`,
+    check: (j) => j?.radar === 'topic' && j.days === days && Array.isArray(j.entries) && (days !== 14 || j.entries.length > 0),
+    hint: `应为 ${days} 天重点新闻，entries 应为${days === 14 ? '非空' : ''}数组`,
+  })),
   {
     path: 'data/archive-weekly.json',
     check: (j) => Array.isArray(j) && j.length > 0,
     hint: '不是非空数组（存档周报没有产出）',
   },
-  {
-    path: 'data/social-72.json',
-    check: (j) => j && Array.isArray(j.entries),
-    hint: '缺少 entries 数组（推特素材结构不对）',
-  },
-  {
-    path: 'data/social-24.json',
-    check: (j) => j && Array.isArray(j.entries),
-    hint: '缺少 entries 数组（social-24 结构不对）',
-  },
-  {
-    path: 'data/social-48.json',
-    check: (j) => j && Array.isArray(j.entries),
-    hint: '缺少 entries 数组（social-48 结构不对）',
-  },
+  ...[24, 48, 72].map((hours) => ({
+    path: `data/social-${hours}.json`,
+    check: (j) => j?.window_hours === hours && Array.isArray(j.entries),
+    hint: `应为 ${hours} 小时推特素材，entries 应为数组`,
+  })),
   {
     path: 'data/weekly-picks.json',
     check: (j) => j && Array.isArray(j.topics) && Array.isArray(j.games),
@@ -62,22 +61,32 @@ const DATA_FILES = [
 /**
  * 检查一个发布目录。
  * @param {string} dir 例如 .ghp
+ * @param {'all'|'social'|'radar'} scope 本轮产物可分开验，最终发布目录始终验全量
  * @returns {string[]} 问题列表；空数组表示通过
  */
-export function checkPublish(dir) {
+export function checkPublish(dir, scope = 'all') {
+  if (!['all', 'social', 'radar'].includes(scope)) return ['检查范围应为 all、social 或 radar'];
   const problems = [];
 
   for (const [rel, minSize] of STATIC_FILES) {
+    if (scope === 'social') continue;
     const p = join(dir, rel);
     if (!existsSync(p)) {
       problems.push(`缺少 ${rel}`);
       continue;
     }
-    const size = statSync(p).size;
+    const stat = statSync(p);
+    if (!stat.isFile()) {
+      problems.push(`${rel} 不是文件`);
+      continue;
+    }
+    const size = stat.size;
     if (size < minSize) problems.push(`${rel} 只有 ${size} 字节（应 ≥ ${minSize}）`);
   }
 
   for (const f of DATA_FILES) {
+    const social = f.path.startsWith('data/social-');
+    if ((scope === 'social' && !social) || (scope === 'radar' && social)) continue;
     const p = join(dir, f.path);
     if (!existsSync(p)) {
       problems.push(`缺少 ${f.path}`);
@@ -101,14 +110,15 @@ const invoked = process.argv[1] && process.argv[1].endsWith('check-publish.mjs')
 if (invoked) {
   const dir = process.argv[2];
   if (!dir) {
-    console.error('用法：node scripts/check-publish.mjs <发布目录>');
+    console.error('用法：node scripts/check-publish.mjs <目录> [all|social|radar]');
     process.exit(1);
   }
-  const problems = checkPublish(dir);
+  const scope = process.argv[3] ?? 'all';
+  const problems = checkPublish(dir, scope);
   if (problems.length) {
     console.error(`✗ 发布前门禁未通过（${problems.length} 项）：`);
     for (const p of problems) console.error(`  - ${p}`);
     process.exit(1);
   }
-  console.log(`✓ 发布前门禁通过：${dir} 的静态文件与 4 个核心数据文件都在且非空`);
+  console.log(`✓ 发布前门禁通过：${dir}（${scope}）`);
 }
