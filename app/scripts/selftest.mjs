@@ -20,7 +20,7 @@ import { parseEvidence, stripLegacyFacts } from '../src/evidence.ts';
 
 import { coverFileExists, ogImageOf } from '../src/covers.ts';
 import { biliLine } from '../src/heat.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -941,6 +941,44 @@ console.log('\n[24] 飞书订阅推送 notify');
   ok('notify：runNotify --dry 不发送、统计正确', res.sent === 1 && res.failed === 0 && res.dry === true && res.skipped === 0, JSON.stringify({ sent: res.sent, failed: res.failed, skipped: res.skipped }));
   const res2 = await n.runNotify({ dry: true, dataDir: dir, subs: [{ name: '停用', email: 'notify-selftest-off@example.com', enabled: false, topic: true, game: true, social: true }], log: () => {} });
   ok('notify：停用的人被跳过', res2.sent === 0 && res2.skipped === 1);
+}
+
+// 运行实际 CLI，替换打分入口，直接检查进队列前收到的参数。
+{
+  const { isDeepStrictEqual } = await import('node:util');
+  const dir = mkdtempSync(join(tmpdir(), 'score-cli-'));
+  const script = `
+    import { mock } from 'node:test';
+    const pipeline = await import('./src/pipeline.ts');
+    mock.module('./src/pipeline.ts', { namedExports: {
+      ...pipeline, recordRun() {},
+      scorePending({ radar, limit, ids }) { console.log(JSON.stringify({ radar, limit, ids })); },
+    } });
+    await import('./src/cli.ts');
+  `;
+  const score = (...args) => spawnSync(process.execPath, [
+    '--no-warnings', '--experimental-test-module-mocks', '--input-type=module', '-e', script, '--', 'src/cli.ts', 'score', ...args,
+  ], {
+    cwd: new URL('..', import.meta.url), encoding: 'utf8',
+    env: { ...process.env, RADAR_DATA_DIR: dir, LLM_API_KEY: '' },
+  });
+  function checkArgs(name, args, expected) {
+    const r = score(...args);
+    const calls = r.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    ok(name, r.status === 0 && isDeepStrictEqual(calls, expected), r.stderr || r.stdout);
+  }
+  try {
+    checkArgs('score：普通上限', [], [{ radar: 'topic', limit: 240 }, { radar: 'game', limit: 280 }]);
+    checkArgs('score：轻量上限', ['--mode=light'], [{ radar: 'topic', limit: 100 }, { radar: 'game', limit: 80 }]);
+    checkArgs('score：显式上限优先', ['--mode=light', '--radar=topic', '--limit=1'], [{ radar: 'topic', limit: 1 }]);
+    checkArgs('score：只重打指定 ID', ['--radar=game', '--ids=17,488'], [{ radar: 'game', limit: 2, ids: [17, 488] }]);
+    for (const arg of ['--ids', '--ids=', '--ids=17,abc', '--ids=0']) {
+      const invalid = score(arg, '--limit=1');
+      ok(`score：${arg} 拒绝执行，不退回普通队列`, invalid.status === 1 && invalid.stderr.includes('--ids') && !invalid.stdout);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log('\n[25] 仓库个人信息自检');

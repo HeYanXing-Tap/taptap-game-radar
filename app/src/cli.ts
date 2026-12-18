@@ -171,6 +171,7 @@ async function main(): Promise<void> {
     case 'score': {
       const started = nowIso();
       const radar = (flag('radar') ?? 'both') as Radar | 'both';
+      const light = flag('mode') === 'light';
       // 两个雷达的量不一样：选题每天几百条候选，重点游戏只有几十条。
       // 单独给预算，避免一边吃光另一边（之前 game 只评了 12 条就是这么来的）。
       const limitFlag = flag('limit') ? Number(flag('limit')) : null;
@@ -183,10 +184,11 @@ async function main(): Promise<void> {
       const ignorePrescreen = has('all');
       const redo = has('redo');
       // --ids=17,488,1249：只重打这几条。补历史文案时用，不看时间窗、不花冤枉钱。
-      const ids = (flag('ids') ?? '')
-        .split(',')
-        .map((x) => Number(x.trim()))
-        .filter((n) => Number.isInteger(n) && n > 0);
+      const rawIds = flag('ids');
+      const ids = rawIds === undefined ? [] : rawIds.split(',').map(Number);
+      if (has('ids') || ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+        throw new Error('--ids 需要逗号分隔的正整数，例如 --ids=17,488');
+      }
       if (ids.length && (radar === 'topic' || radar === 'both'))
         out.topic = await scorePending({ radar: 'topic', limit: ids.length, days, ignorePrescreen, redo, ids });
       if (ids.length && (radar === 'game' || radar === 'both'))
