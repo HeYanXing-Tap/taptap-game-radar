@@ -251,6 +251,7 @@ jobs:
         working-directory: app
         run: node --disable-warning=ExperimentalWarning src/cli.ts vacuum
 
+      # 故障私信：跑完（哪怕失败）都检查一遍；只发给 ALERT_EMAIL 这一个告警邮箱，
       # actions/cache 的 post-job 保存的是它自己那份 path，
       # 所以要把这一轮跑完的库拷回 staging，否则缓存里永远是上一次的旧库。
       - name: 把本轮结果放回缓存目录
@@ -374,3 +375,25 @@ jobs:
           done
           echo "gh-pages 连续发布失败；已中止，等人工排查" >&2
           exit 1
+
+      # —— 告警已挪到独立 workflow（watchdog.yml 的 workflow_run 触发）——
+      # 单一写者、不占 daily 并发组、不动 radar-db 缓存。
+      # 这里只在「发布结束之后」把本轮真实的运行/导出结果写成小信号，供告警 workflow 读。
+      - name: 写告警信号（发布结束后的真实结果）
+        if: always()
+        working-directory: app
+        env:
+          ALERT_RUN_STATUS: ${{ job.status }}
+          ALERT_RUN_MODE: ${{ inputs.ids && 'ids' || inputs.mode || (github.event.schedule == '23 21 * * *' && 'full') || (github.event.schedule == '17 4 * * *' && 'light') || (github.event.schedule == '7 */6 * * *' && 'social') || 'full' }}
+          ALERT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ALERT_USAGE_LOG: ${{ github.workspace }}/app/data/usage-log.jsonl
+        run: node --disable-warning=ExperimentalWarning src/cli.ts alert --emit-signal=../alert-signal.json || true
+
+      - name: 上传告警信号
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alert-signal
+          path: alert-signal.json
+          retention-days: 3
+          if-no-files-found: ignore

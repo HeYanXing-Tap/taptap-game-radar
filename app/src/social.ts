@@ -8,7 +8,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { APP_ROOT, hasLlm, llmConfig } from './config.ts';
-import { exec, foldTrad, log, nowIso, q, similarity, urlKey } from './db.ts';
+import { exec, foldTrad, isoUtcOrNull, log, nowIso, q, similarity, urlKey } from './db.ts';
 import { parseFeed } from './parsers.ts';
 import { politeFetch } from './fetch.ts';
 import { fetchFeedItems } from './feed.ts';
@@ -73,11 +73,20 @@ export const YT_BLOCK = /podcast|review|walkthrough|full stream|livestream|\bost
 export const YT_PREFER = /gameplay|trailer|reveal|demo|showcase|combat|playtest|overview|first look|实机/i;
 /** B 站标题去噪：二创/解说/盘点一律不要，官方原片才留。 */
 export const BILI_NOISE = /反应|reaction|解析|逐帧|锐评|杂谈|吐槽|盘点|搬运|剪辑|混剪|二创|MAD|直播回放|录播|实况|攻略|测评|评测|试玩体验|开箱|教程|合集|惊呆|震惊|吓死|懵|绷不住|主播看|老外看|细看|看.{0,6}(反应|惊|傻|哭)|解说|对比|配音|看|主播|熟肉|首通|mod|替换|直播|录播|开荒|（假）|\(假\)|同人|饭制|自制/i;
+/** 与 fetchBili 整活/趣味支线一致的白名单：命中时允许「自制/开发」类开发日志通过标题闸门。 */
+export const BILI_GEEK_WHITELIST = /手搓|自制|虚幻\s*5|独立游戏/i;
+export const BILI_FUN_WHITELIST = /AI|GPT|整活|离谱|自制|魔改|模型|开发/i;
+/** 自制/独立开发日志属于开发者原文，不应被当成二创噪声。 */
+export const BILI_DEVLOG_SIGNAL = /开发日志|开发记录|制作日志|制作记录|开发者日志|dev\s*log|独立开发/i;
+/** BILI_NOISE 去掉「自制」后的硬噪音：白名单也不能放行二创/解说/假料/直播搬运。 */
+export const BILI_HARD_NOISE = /反应|reaction|解析|逐帧|锐评|杂谈|吐槽|盘点|搬运|剪辑|混剪|二创|MAD|直播回放|录播|实况|攻略|测评|评测|试玩体验|开箱|教程|合集|惊呆|震惊|吓死|懵|绷不住|主播看|老外看|细看|看.{0,6}(反应|惊|傻|哭)|解说|对比|配音|看|主播|熟肉|首通|mod|替换|直播|录播|开荒|（假）|\(假\)|同人|饭制/i;
 
 export const BILI_SIGNAL = /实机|首曝|PV|预告|演示|定档|测试招募|测试开启|首测|前瞻|概念片|宣传片|角色实机|角色演示|战斗演示|技能展示/i;
 /** 国内媒体：它们的欧美新闻多是二手回流。 */
 export const DOMESTIC_MEDIA = /游民|3DM|游研社|机核|游戏葡萄|触乐|篝火|游戏大观|GameLook|indienova|知乎|贴吧|小黑盒|百度热搜/i;
 export const BILI_OFFICIAL_HINT = /官方|工作室|游戏|Game|Studio|PlayStation|IGN|TapTap|米哈游|鹰角|库洛|叠纸|腾讯|网易|世嘉|卡普空|任天堂|索尼|微软/i;
+
+export type BiliBranch = 'popular' | 'search' | 'geek' | 'fun' | 'uid' | 'library' | 'other';
 
 /* 国内游戏节点快车道：测试招募/预下载/定档这类新闻常常没有新视频，海外玩家却很买账。 */
 export const MILESTONE_SIGNAL =
@@ -144,6 +153,9 @@ export interface SocialCandidate {
   milestone?: boolean;
   /** 命中国产新游白名单的节点条目，送审优先级最高 */
   milestonePriority?: boolean;
+  /** 影子/回放用：B 站采集支线，以及是否已通过 geek/fun 白名单 */
+  biliBranch?: BiliBranch | string;
+  biliWhitelisted?: boolean;
 }
 
 export interface SocialScore {
@@ -184,6 +196,7 @@ export interface SocialEntry extends SocialCandidate {
   media_tip: string;
   why: string;
   alt_urls: Array<{ platform: string; url: string }>;
+  first_captured_at: string | null;
 }
 
 /* ------------------------------------------------------------------ 纯逻辑（可测） */
@@ -418,7 +431,7 @@ async function fetchBili(): Promise<{ list: SocialCandidate[]; stat: Record<stri
     for (const v of hits ?? []) {
       if (!withinHours(v.publishedAt, SOCIAL_WINDOW_H)) continue;
       // 极客词天然带「自制/手搓」，命中白名单时不按二创噪声处理
-      const geekWhitelisted = /手搓|自制|虚幻\s*5|独立游戏/i.test(v.title);
+      const geekWhitelisted = BILI_GEEK_WHITELIST.test(v.title);
       if (!geekWhitelisted && BILI_NOISE.test(v.title)) continue;
       if ((v.plays || 0) < (cfg.geekMinPlays ?? 20000)) continue;
       const c = biliToCandidate(v, `B站整活·${kw}`);
@@ -434,7 +447,7 @@ async function fetchBili(): Promise<{ list: SocialCandidate[]; stat: Record<stri
     for (const v of hits ?? []) {
       if (!withinHours(v.publishedAt, SOCIAL_WINDOW_H)) continue;
       // 这批词天然带「整活/自制/开发」等噪声词，命中趣味白名单时不按二创噪声处理
-      const funWhitelisted = /AI|GPT|整活|离谱|自制|魔改|模型|开发/i.test(v.title);
+      const funWhitelisted = BILI_FUN_WHITELIST.test(v.title);
       if (!funWhitelisted && BILI_NOISE.test(v.title)) continue;
       if ((v.plays || 0) < (cfg.funMinPlays ?? 15000)) continue;
       const c = biliToCandidate(v, `B站趣闻·${kw}`);
@@ -840,6 +853,331 @@ export function isMainstreamAaa(c: Pick<SocialCandidate, 'title' | 'sourceName'>
   return MAINSTREAM_CHANNEL.test(c.sourceName) && MAINSTREAM_IP.test(c.title);
 }
 
+/* ------------------------------------------------------------------ 影子实验辅助（纯函数，离线复用现有判断） */
+
+/** B 站采集支线：与 fetchBili 的 sourceName 前缀保持一致；回放时也接受显式 branch。 */
+export function biliBranchOf(
+  c: Pick<SocialCandidate, 'platform'> &
+    Partial<Pick<SocialCandidate, 'sourceName' | 'biliFromLibrary' | 'hint' | 'biliBranch'>> & { branch?: string },
+): BiliBranch {
+  if (c.platform !== 'bilibili') return 'other';
+  const explicit = String((c as { biliBranch?: string }).biliBranch ?? c.branch ?? '').trim().toLowerCase();
+  if (explicit === 'popular' || explicit === 'search' || explicit === 'geek' || explicit === 'fun' || explicit === 'uid' || explicit === 'library') {
+    return explicit;
+  }
+  if (c.biliFromLibrary) return 'library';
+  const s = String(c.sourceName ?? '');
+  if (s.startsWith('B站热门')) return 'popular';
+  if (s.startsWith('B站搜索')) return 'search';
+  if (s.startsWith('B站整活') || c.hint === 'crossover') return 'geek';
+  if (s.startsWith('B站趣闻')) return 'fun';
+  if (/[（(]官方号[）)]/.test(s)) return 'uid';
+  if (s.startsWith('B站选题矿')) return 'library';
+  return 'other';
+}
+
+/** geek/fun 支线白名单（保留硬噪音过滤，不放行二创/解说/假料）。 */
+export function biliBranchWhitelisted(
+  c: Pick<SocialCandidate, 'platform' | 'title'> &
+    Partial<Pick<SocialCandidate, 'sourceName' | 'biliFromLibrary' | 'hint' | 'biliBranch'>> & { branch?: string },
+  branchArg?: BiliBranch,
+): boolean {
+  const title = String(c.title ?? '');
+  if (!title || BILI_HARD_NOISE.test(title)) return false;
+  const branch = branchArg ?? biliBranchOf(c);
+  if (branch === 'geek') return BILI_GEEK_WHITELIST.test(title);
+  if (branch === 'fun') return BILI_FUN_WHITELIST.test(title);
+  return false;
+}
+
+/**
+ * 影子口径的第二道 B 站标题闸门：已过 geek/fun 白名单不再被 `自制/开发` 等词二次拦掉；
+ * 硬噪音仍然拦截。线上 fetchAll 暂未接入，保持线上行为不变。
+ */
+export function biliShadowSecondGatePass(
+  c: Pick<SocialCandidate, 'platform' | 'title'> &
+    Partial<Pick<SocialCandidate, 'sourceName' | 'biliFromLibrary' | 'hint' | 'biliBranch' | 'biliWhitelisted'>> & {
+      branch?: string;
+    },
+): boolean {
+  if (c.platform !== 'bilibili') return true;
+  const title = String(c.title ?? '');
+  if (!title || BILI_HARD_NOISE.test(title)) return false;
+  if (c.biliFromLibrary || c.biliWhitelisted) return true;
+  const branch = biliBranchOf(c);
+  if (biliBranchWhitelisted(c, branch)) return true;
+  return biliTitleGate(title).pass;
+}
+
+/** 识别「二次过滤误杀」：geek/fun 白名单第一道已放行，旧第二道 biliTitleGate 却因自制/开发等词拦掉。 */
+export function isBiliDoubleFilterFalseKill(
+  c: Pick<SocialCandidate, 'platform' | 'title'> &
+    Partial<Pick<SocialCandidate, 'sourceName' | 'biliFromLibrary' | 'hint' | 'biliBranch' | 'biliWhitelisted'>> & {
+      branch?: string;
+    },
+): boolean {
+  if (c.platform !== 'bilibili' || c.biliFromLibrary) return false;
+  const title = String(c.title ?? '');
+  if (!title || BILI_HARD_NOISE.test(title)) return false;
+  const branch = biliBranchOf(c);
+  const whitelisted = Boolean(c.biliWhitelisted) || biliBranchWhitelisted(c, branch);
+  if (!whitelisted) return false;
+  return !biliTitleGate(title).pass;
+}
+
+export type SourceEvidenceKind = 'developer_original' | 'cn_original' | 'cn_rare_pending' | 'second_hand' | 'overseas';
+
+export interface SourceEvidence {
+  kind: SourceEvidenceKind;
+  label: '开发者原文' | '国内原创' | '国内少见待核' | '二手/已覆盖' | '海外源';
+  /** 首见不称独家：影子证据只说明来源，不做独家声明 */
+  exclusiveClaim: false;
+  reasons: string[];
+}
+
+export interface SourceEvidenceContext {
+  corpus?: Set<string>;
+  officialNames?: Iterable<string>;
+  watchlist?: string[];
+}
+
+export type EvidenceCandidate = Pick<SocialCandidate, 'platform' | 'title'> &
+  Partial<
+    Pick<
+      SocialCandidate,
+      | 'author'
+      | 'sourceName'
+      | 'domestic'
+      | 'gameName'
+      | 'summary'
+      | 'hint'
+      | 'biliFromLibrary'
+      | 'biliBranch'
+      | 'biliWhitelisted'
+    >
+  > & { branch?: string };
+
+export const DOMESTIC_ORIGINAL_SIGNAL = /国产|国创|国风|国游|中国团队|中国厂商|中国工作室|国内团队|国内厂商|国内开发者|自研|原创/;
+const BILI_SELF_MADE_SIGNAL = /自制|手搓|AI\s*(?:做|开发).*?游戏|魔改|整活|独立开发/i;
+
+const EVIDENCE_LABELS: Record<SourceEvidenceKind, SourceEvidence['label']> = {
+  developer_original: '开发者原文',
+  cn_original: '国内原创',
+  cn_rare_pending: '国内少见待核',
+  second_hand: '二手/已覆盖',
+  overseas: '海外源',
+};
+
+function defaultOfficialNames(): Set<string> {
+  try {
+    return new Set((socialConfig().bili.uids ?? []).map((u) => String(u.name ?? '').trim()).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * 来源证据分类（影子口径）：复用现有 isOverseasEnglish / isSecondHand / cnExclusiveGuess /
+ * milestonePriorityOf 等判断；B 站/国内源只凭「英文池没同款」不再直接算国内一手，归为「国内少见待核」。
+ */
+export function classifySourceEvidence(c: EvidenceCandidate, ctx: SourceEvidenceContext = {}): SourceEvidence {
+  const make = (kind: SourceEvidenceKind, reasons: string[]): SourceEvidence => ({
+    kind,
+    label: EVIDENCE_LABELS[kind],
+    exclusiveClaim: false,
+    reasons,
+  });
+  const corpus = ctx.corpus ?? new Set<string>();
+  if (isOverseasEnglish(c as SocialCandidate)) return make('overseas', ['海外英文源']);
+  const isBili = c.platform === 'bilibili';
+  const title = String(c.title ?? '');
+  const summary = String(c.summary ?? '');
+  const hardNoise = isBili && BILI_HARD_NOISE.test(title);
+  const officialNames = ctx.officialNames ? new Set(ctx.officialNames) : defaultOfficialNames();
+  const sourceName = String(c.sourceName ?? '');
+  const author = String(c.author ?? '').trim();
+  const strippedSource = sourceName.replace(/[（(]官方号[）)]/g, '').trim();
+  const officialHit =
+    /[（(]官方号[）)]/.test(sourceName) || officialNames.has(strippedSource) || (author !== '' && officialNames.has(author));
+  if (!hardNoise && officialHit) return make('developer_original', ['官方账号/UID 白名单']);
+  if (isBili && !hardNoise && BILI_DEVLOG_SIGNAL.test(title)) {
+    return make('developer_original', ['标题为开发日志/开发记录']);
+  }
+  if (isSecondHand(c as SocialCandidate, corpus)) return make('second_hand', ['英文源已覆盖游戏名']);
+  const domestic = isBili || Boolean(c.domestic);
+  if (!domestic) return make('overseas', ['非国内来源']);
+  const watchlist = ctx.watchlist ?? socialConfig().milestoneWatchlist ?? [];
+  const branch = biliBranchOf(c);
+  const domesticOriginal =
+    DOMESTIC_ORIGINAL_SIGNAL.test(`${title} ${summary}`) ||
+    milestonePriorityOf(title, summary, watchlist) ||
+    (isBili &&
+      !hardNoise &&
+      (BILI_SELF_MADE_SIGNAL.test(title) || biliBranchWhitelisted(c, branch)));
+  if (domesticOriginal) {
+    const reason = DOMESTIC_ORIGINAL_SIGNAL.test(`${title} ${summary}`)
+      ? '标题/摘要含国产原创信号'
+      : milestonePriorityOf(title, summary, watchlist)
+        ? '命中重点关注国产新游白名单'
+        : 'B 站自制/整活/开发向内容';
+    return make('cn_original', [reason]);
+  }
+  if (!cnExclusiveGuess(c as SocialCandidate, corpus)) {
+    return make('second_hand', ['英文池已有同款词/非国内首见']);
+  }
+  return make('cn_rare_pending', ['国内来源且英文池未见同款；首见待核，不称独家']);
+}
+
+export const NEW_GAME_SIGNAL =
+  /新游|新作|新游戏|独立游戏|开发日志|开发记录|制作日志|试玩|Demo|demo|Steam|首曝|首发|首测|AI\s*(?:做|开发).*?游戏|自制游戏|手搓/i;
+
+export function requiredPlaysForBili(
+  c: Pick<SocialCandidate, 'platform' | 'publishedAt'> &
+    Partial<Pick<SocialCandidate, 'sourceName' | 'biliFromLibrary' | 'hint' | 'biliBranch'>> & { branch?: string },
+  now = Date.now(),
+  cfg: { minPlays: number; minPlaysFresh: number; freshHours: number; geekMinPlays?: number; funMinPlays?: number } = socialConfig().bili,
+  branchArg?: BiliBranch,
+): number {
+  if (c.platform !== 'bilibili') return 0;
+  const branch = branchArg ?? biliBranchOf(c);
+  if (branch === 'geek') return cfg.geekMinPlays ?? 20000;
+  if (branch === 'fun') return cfg.funMinPlays ?? 15000;
+  if (branch === 'search' || branch === 'other') {
+    return ageHours(c.publishedAt, now) <= cfg.freshHours ? cfg.minPlaysFresh : cfg.minPlays;
+  }
+  return 0;
+}
+
+export interface LowHeatNewGameOptions {
+  now?: number;
+  minPlays?: number;
+  corpus?: Set<string>;
+  watchlist?: string[];
+  officialNames?: Iterable<string>;
+  config?: { minPlays: number; minPlaysFresh: number; freshHours: number; geekMinPlays?: number; funMinPlays?: number };
+}
+
+export interface LowHeatNewGameCandidate {
+  key: string;
+  title: string;
+  url: string;
+  platform: SocialCandidate['platform'];
+  branch: BiliBranch;
+  plays: number;
+  requiredPlays: number;
+  gapPlays: number;
+  ageHours: number;
+  evidence: SourceEvidence;
+  candidate: SocialCandidate;
+}
+
+export interface LowHeatNewGameResult {
+  list: LowHeatNewGameCandidate[];
+  excluded: Array<{ key: string; title: string; reason: string }>;
+}
+
+/**
+ * 低热度新游戏候选（离线影子）：找出 B 站未被旧播放门槛收进来、但有新游/实机/节点/开发日志信号
+ * 且通过安全与噪音过滤的条目。只列候选，不改线上门槛与数量。
+ */
+export function findLowHeatNewGameCandidates(
+  list: SocialCandidate[],
+  opts: LowHeatNewGameOptions = {},
+): LowHeatNewGameResult {
+  const now = opts.now ?? Date.now();
+  const cfg = opts.config ?? socialConfig().bili;
+  const minPlays = opts.minPlays ?? 500;
+  const corpus = opts.corpus ?? new Set<string>();
+  const watchlist = opts.watchlist ?? socialConfig().milestoneWatchlist ?? [];
+  const officialNames = opts.officialNames;
+  const out: LowHeatNewGameCandidate[] = [];
+  const excluded: LowHeatNewGameResult['excluded'] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    if (!raw || raw.platform !== 'bilibili') continue;
+    const key = String(raw.key || `bili:${raw.url || raw.title}`);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const title = String(raw.title ?? '').trim();
+    const skip = (reason: string) => excluded.push({ key, title, reason });
+    if (!title || !raw.url) {
+      skip('缺标题/链接');
+      continue;
+    }
+    if (!withinHours(raw.publishedAt, SOCIAL_WINDOW_H, now)) {
+      skip('超过窗口');
+      continue;
+    }
+    if (BILI_HARD_NOISE.test(title)) {
+      skip('B 站二创/噪音');
+      continue;
+    }
+    if (MILESTONE_NOISE.test(title)) {
+      skip('节点垃圾/换皮私服');
+      continue;
+    }
+    const scoreLike = raw as typeof raw & Partial<Pick<SocialScore, 'is_official_video' | 'has_gameplay' | 'bucket'>>;
+    if (
+      isFakeOfficial({
+        is_official_video: scoreLike.is_official_video as boolean,
+        has_gameplay: scoreLike.has_gameplay as boolean,
+        bucket: scoreLike.bucket as SocialScore['bucket'],
+      })
+    ) {
+      skip('伪官方实机');
+      continue;
+    }
+    const branch = biliBranchOf(raw);
+    const gatePass = biliBranchWhitelisted(raw, branch) || biliTitleGate(title).pass;
+    if (!gatePass) {
+      skip('B 站标题闸门');
+      continue;
+    }
+    if (isSecondHand(raw, corpus)) {
+      skip('国内二手回流');
+      continue;
+    }
+    const hasSignal =
+      biliTitleGate(title).signal ||
+      isMilestoneTitle(title) ||
+      BILI_DEVLOG_SIGNAL.test(title) ||
+      NEW_GAME_SIGNAL.test(title);
+    if (!hasSignal) {
+      skip('缺少新游/节点信号');
+      continue;
+    }
+    const requiredPlays = requiredPlaysForBili(raw, now, cfg, branch);
+    if (!(requiredPlays > 0)) {
+      skip('该渠道无播放门槛');
+      continue;
+    }
+    const plays = Math.max(0, Number(raw.plays) || 0);
+    if (plays >= requiredPlays) {
+      skip('播放已达门槛');
+      continue;
+    }
+    if (plays < minPlays) {
+      skip(`播放低于候选下限 ${minPlays}`);
+      continue;
+    }
+    out.push({
+      key,
+      title,
+      url: raw.url,
+      platform: raw.platform,
+      branch,
+      plays,
+      requiredPlays,
+      gapPlays: requiredPlays - plays,
+      ageHours: Math.round(ageHours(raw.publishedAt, now) * 10) / 10,
+      evidence: classifySourceEvidence(raw, { corpus, watchlist, officialNames }),
+      candidate: raw,
+    });
+  }
+  out.sort((a, b) => a.ageHours - b.ageHours || b.plays - a.plays || a.key.localeCompare(b.key));
+  return { list: out, excluded };
+}
+
 /* ------------------------------------------------------------------ 预筛 */
 
 export interface SocialPrescreen {
@@ -922,7 +1260,7 @@ export async function fetchAll(): Promise<SocialPrescreen> {
 
 const SCORED_CACHE = new Set<string>();
 
-function ensureTable(): void {
+export function ensureSocialTable(): void {
   exec(`CREATE TABLE IF NOT EXISTS social_items (
     key TEXT PRIMARY KEY,
     platform TEXT NOT NULL,
@@ -934,11 +1272,18 @@ function ensureTable(): void {
     alt_json TEXT,
     published_at TEXT,
     fetched_at TEXT NOT NULL,
+    first_captured_at TEXT,
     payload_json TEXT NOT NULL,
     score_json TEXT,
     total INTEGER,
     scored_at TEXT
   )`);
+  // 老库补列：首次采集时间只能用当时留下的 fetched_at 回填（绝不拿本次时间覆盖）。
+  const cols = q<{ name: string }>(`PRAGMA table_info(social_items)`);
+  if (!cols.some((c) => c.name === 'first_captured_at')) {
+    exec(`ALTER TABLE social_items ADD COLUMN first_captured_at TEXT`);
+    exec(`UPDATE social_items SET first_captured_at = fetched_at WHERE first_captured_at IS NULL`);
+  }
   exec(`CREATE INDEX IF NOT EXISTS idx_social_pub ON social_items(published_at)`);
 }
 
@@ -948,10 +1293,12 @@ function loadScoredKeys(): Set<string> {
   return SCORED_CACHE;
 }
 
-function upsertCandidate(c: SocialCandidate): void {
+export function upsertCandidate(c: SocialCandidate): void {
+  // 首次采集时间只在 INSERT 时写一次；ON CONFLICT 的 DO UPDATE 故意不碰它。
+  const capturedAt = nowIso();
   exec(
-    `INSERT INTO social_items (key, platform, media_type, title, url, image, gallery_json, alt_json, published_at, fetched_at, payload_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO social_items (key, platform, media_type, title, url, image, gallery_json, alt_json, published_at, fetched_at, first_captured_at, payload_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(key) DO UPDATE SET
        title = excluded.title, url = excluded.url, image = excluded.image,
        gallery_json = excluded.gallery_json, alt_json = excluded.alt_json,
@@ -965,7 +1312,8 @@ function upsertCandidate(c: SocialCandidate): void {
     JSON.stringify(c.gallery),
     JSON.stringify(c.altUrls),
     c.publishedAt,
-    nowIso(),
+    capturedAt,
+    capturedAt,
     JSON.stringify({ ...c, mergeKey: undefined }),
   );
 }
@@ -1148,6 +1496,8 @@ export interface SocialRow {
   gallery_json: string;
   alt_json: string;
   published_at: string | null;
+  fetched_at?: string | null;
+  first_captured_at?: string | null;
   payload_json: string;
   score_json: string;
   total: number;
@@ -1182,6 +1532,7 @@ export function rowsToEntries(rows: SocialRow[], maxHours: number, now = Date.no
       altUrls,
       alt_urls: altUrls,
       published_at: r.published_at ?? undefined,
+      first_captured_at: isoUtcOrNull(r.first_captured_at ?? r.fetched_at),
       bucket: normalizeBucket(s.bucket, { has_gameplay: s.has_gameplay, is_official_video: s.is_official_video }),
       has_gameplay: s.has_gameplay,
       is_official_video: s.is_official_video,
@@ -1268,10 +1619,12 @@ export function capGeekSources(entries: SocialEntry[], perSource = 2): SocialEnt
 }
 
 export function exportSocial(maxHours = 48): { counts: Record<string, number>; top: SocialEntry[] } {
-  ensureTable();
+  ensureSocialTable();
   const since = new Date(Date.now() - SOCIAL_WINDOW_H * 3600 * 1000).toISOString();
   const rows = q<SocialRow>(
-    `SELECT key, platform, media_type, title, url, image, gallery_json, alt_json, published_at, payload_json, score_json, total
+    `SELECT key, platform, media_type, title, url, image, gallery_json, alt_json,
+            published_at, fetched_at, COALESCE(first_captured_at, fetched_at) AS first_captured_at,
+            payload_json, score_json, total
        FROM social_items WHERE scored_at IS NOT NULL AND published_at >= ?`,
     since,
   );
@@ -1302,7 +1655,7 @@ export interface SocialRunResult {
 }
 
 export async function runSocial(opts: { limit?: number; dry?: boolean; rescore?: boolean } = {}): Promise<SocialRunResult> {
-  ensureTable();
+  ensureSocialTable();
   const cfg = socialConfig();
   log('social: 采集四路信源（YouTube / B站三层 / 泛极客 / 现有媒体库）…');
   const pre = await fetchAll();

@@ -354,13 +354,27 @@ export async function hypeRank(appid: string | number | null | undefined): Promi
  * 榜单本来每 6 小时才变一次，一次拉两张表、上千个 appid 直接查表即可。
  */
 export async function hypeAll(): Promise<Map<string, HypeHit>> {
-  const out = new Map<string, HypeHit>();
   const h = await loadHype();
-  if (!h) return out;
+  if (!h) return new Map();
+  return hypeMapOf(h);
+}
+
+function hypeMapOf(h: { wish: Map<string, number>; coming: Map<string, number> }): Map<string, HypeHit> {
+  const out = new Map<string, HypeHit>();
   for (const id of new Set([...h.wish.keys(), ...h.coming.keys()])) {
     out.set(id, { wish: h.wish.get(id) ?? null, coming: h.coming.get(id) ?? null });
   }
   return out;
+}
+
+/**
+ * 只读当前内存里的 Steam 榜单缓存：不联网、不等待，无缓存或已过期（6 小时）返回 undefined。
+ * 本地预览接口用它——一次页面请求不能被 Steam 抓取卡住；undefined 时 buildPools 会退回
+ * facts 里的榜单片段（与榜单没拉到时的旧行为一致）。
+ */
+export function hypeCached(): Map<string, HypeHit> | undefined {
+  if (!hypeCache || Date.now() - hypeCache.at >= 6 * 3_600_000) return undefined;
+  return hypeMapOf(hypeCache);
 }
 
 /** 拼进 facts 的片段（池子按这两个短语回读名次）。 */
@@ -634,7 +648,7 @@ export function stageOf(f: SteamFacts): Stage {
   if (!f.appid) return 'unknown';
   if (f.comingSoon || !f.releaseDate) return f.comingSoon ? 'coming' : 'unknown';
   const days = ageDays(f);
-  if (days === null) return 'unknown';
+  if (days === null || days < 0) return 'unknown';
   if (days <= 14) return 'launch';
   if (days <= 90) return 'new';
   if (days <= 365) return 'recent';
@@ -653,12 +667,16 @@ export function factsLine(f: SteamFacts): string {
   if (!f.appid) return '外部事实：Steam 未检索到该作品（可能未上架或名字对不上）。';
   const bits: string[] = [];
   bits.push(`Steam 页面为《${f.matched ?? f.query}》`);
-  if (f.comingSoon || !f.releaseDate) {
+  const age = ageDays(f);
+  if (f.comingSoon) {
     bits.push('状态：尚未发售（页面显示即将推出）');
+  } else if (!f.releaseDate || age === null) {
+    // 缺发售日不等于未发售（抢先体验、商店页没写日期、日期解析失败都可能）。
+    bits.push('状态：发售日期未知（页面未标注）');
   } else {
     const d = new Date(f.releaseDate);
-    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    bits.push(`发售日 ${iso}（已上线 ${ageDays(f)} 天）`);
+    const iso = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+    bits.push(`发售日 ${iso}（已上线 ${age} 天）`);
   }
   bits.push(f.reviews === null ? '累计评价数：无（可能刚上架或无人评价）' : `累计评价数 ${f.reviews}`);
   if (typeof f.positive === 'number' && typeof f.negative === 'number' && f.positive + f.negative > 0) {

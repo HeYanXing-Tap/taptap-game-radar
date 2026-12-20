@@ -4,11 +4,12 @@ import { join, extname } from 'node:path';
 import { APP_ROOT, PORT } from './config.ts';
 import { board, itemDetail } from './pipeline.ts';
 import { computeHeat } from './cluster.ts';
-import { buildGameFocus } from './export.ts';
+import { buildGameDoc, buildGameFocus } from './export.ts';
+import { hypeCached } from './steam.ts';
 import { rising } from './snapshots.ts';
 import { getDigest, listDigests } from './digest.ts';
 import { allSources } from './sources.ts';
-import { q } from './db.ts';
+import { gameFirstCapturedFor, q } from './db.ts';
 import type { Radar } from './types.ts';
 
 const PUBLIC = join(APP_ROOT, 'public');
@@ -51,8 +52,9 @@ function stats(): Record<string, unknown> {
   };
 }
 
-export function serve(): void {
-  const server = createServer(async (req, res) => {
+/** 只建 HTTP server、不 listen：离线测试可以在随机端口起一个，检查接口不联网、不写库。 */
+export function createRadarServer() {
+  return createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     const path = url.pathname;
 
@@ -71,6 +73,12 @@ export function serve(): void {
         });
       }
 
+      // 本地今日页：与静态导出 game-14.json 相同的四池结果（含 fresh）。只读，不写 pool_seen。
+      if (path === '/api/game-doc') {
+        // 不许等 Steam 联网：只用内存里未过期的榜单缓存；没有就立刻返回（池子退回 facts 里的榜单片段）。
+        return json(res, 200, { radar: 'game', days: 14, ...buildGameDoc(hypeCached(), { write: false }) });
+      }
+
       if (path === '/api/hot') {
         // 今日焦点：和导出脚本同一套门槛（≥3 家在说、且其中 ≥2 家是游戏垂类），
         // 否则本地跑起来和线上静态页会显示不同的条目。
@@ -84,7 +92,11 @@ export function serve(): void {
       // 只读：焦点接口以前每请求都会重算并写 pool_seen，前端刷新一次就可能改变 is_new。
       // 现在导出时已经算好，接口只做查询。
       if (path === '/api/game-focus') return json(res, 200, buildGameFocus(4, undefined, { write: false }));
-      if (path === '/api/rising') return json(res, 200, rising({ days: 7, minReviews: 10, limit: 12 }));
+      if (path === '/api/rising') {
+        const rows = rising({ days: 7, minReviews: 10, limit: 12 });
+        const captures = gameFirstCapturedFor(rows.map((r) => ({ appid: r.appid })));
+        return json(res, 200, rows.map((r, i) => ({ ...r, first_captured_at: captures[i] ?? null })));
+      }
 
       if (path === '/api/digests') return json(res, 200, listDigests());
 
@@ -125,7 +137,10 @@ export function serve(): void {
       json(res, 500, { error: e instanceof Error ? e.message : String(e) });
     }
   });
+}
 
+export function serve(): void {
+  const server = createRadarServer();
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`\n  游戏资讯雷达  →  http://127.0.0.1:${PORT}\n`);
   });

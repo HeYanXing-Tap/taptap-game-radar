@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { APP_ROOT, THRESHOLDS, llmConfig } from './config.ts';
-import { chatJson } from './llm.ts';
+import { BudgetExceeded, chatJson } from './llm.ts';
 import type { AxisScore, ItemScore, Radar } from './types.ts';
 
 const PROMPT_DIR = join(APP_ROOT, 'src', 'prompts');
@@ -26,6 +27,136 @@ const AXIS_KEYS: Record<Radar, string[]> = {
   topic: ['quirk', 'reach', 'window', 'craft', 'fit'],
   game: ['quality', 'category', 'business', 'momentum', 'landing'],
 };
+
+export interface ScoreRound {
+  total: number;
+  /** 模型原始给的总分（只留档，最终分仍按权重/规则计算）。 */
+  modelTotal?: number;
+  axes: AxisScore[];
+  verdict?: string;
+  angle?: string;
+  against?: string;
+  games?: string[];
+  promptVersion: string;
+  model: string;
+  temperature: number;
+}
+
+export interface ScoreGate {
+  gate: string;
+  before?: number;
+  after?: number;
+  detail?: string;
+  [key: string]: unknown;
+}
+
+export interface ScoreEvidenceAudit {
+  total: number;
+  breakdown: Array<{ key: string; label: string; value: number; max: number }>;
+  input: Record<string, unknown>;
+  facts?: string | null;
+}
+
+export interface ScoreBasis {
+  weights: Record<string, number>;
+  axes: AxisScore[];
+  why: Record<string, string>;
+  verdict?: string;
+  angle?: string;
+  against?: string;
+  games?: string[];
+  facts?: string;
+  gates: ScoreGate[];
+  voiceFix?: { attempted: boolean; verdictChanged?: boolean; angleChanged?: boolean };
+  evidence?: ScoreEvidenceAudit;
+  rawInitial?: { verdict?: string; angle?: string; against?: string; games?: string[] };
+  [key: string]: unknown;
+}
+
+export interface ScoreAudit {
+  schema: 1;
+  promptVersion: string;
+  promptSha256: string;
+  promptFiles: string[];
+  model: string;
+  scoredAt: string;
+  weights: Record<string, number>;
+  initial: ScoreRound;
+  recheck: ScoreRound | null;
+  recheckAttempted: boolean;
+  final: {
+    total: number;
+    axes: AxisScore[];
+    verdict: string;
+    angle?: string;
+    against?: string;
+    games: string[];
+    facts?: string;
+  };
+  basis: ScoreBasis;
+  gates: ScoreGate[];
+  evidence?: ScoreEvidenceAudit;
+}
+
+export interface DetailedItemScore extends ItemScore {
+  initial: ScoreRound;
+  recheck: ScoreRound | null;
+  promptVersion: string;
+  basis: ScoreBasis;
+  audit: ScoreAudit;
+}
+
+const promptMetaCache = new Map<Radar, { version: string; sha256: string; files: string[] }>();
+
+/** 提示版本 = 实际发给模型的 system（含 voice.md）+ 当前权重的内容哈希。 */
+export function promptMetaFor(radar: Radar): { version: string; sha256: string; files: string[] } {
+  const hit = promptMetaCache.get(radar);
+  if (hit) return hit;
+  const file = radar === 'topic' ? 'radar-topic.md' : 'radar-game.md';
+  const sha256 = createHash('sha256')
+    .update(prompt(file))
+    .update('\nWEIGHTS=')
+    .update(JSON.stringify(WEIGHTS[radar]))
+    .digest('hex');
+  const meta = { version: `${radar}@${sha256.slice(0, 12)}`, sha256, files: [file, 'voice.md'] };
+  promptMetaCache.set(radar, meta);
+  return meta;
+}
+
+export function promptVersionFor(radar: Radar): string {
+  return promptMetaFor(radar).version;
+}
+
+/** 存库前的逐条校验：缺轴、分数越界、空结论都按失败处理，不能覆盖旧分。 */
+export function scoreProblems(s: Partial<ItemScore> | null | undefined, radar: Radar): string[] {
+  const problems: string[] = [];
+  if (!s || typeof s !== 'object') return ['评分结果为空'];
+  if (s.radar !== radar) problems.push(`radar 不匹配: ${String(s.radar)}`);
+  if (typeof s.total !== 'number' || !Number.isFinite(s.total) || s.total < 0 || s.total > 100) {
+    problems.push(`总分无效: ${String(s.total)}`);
+  }
+  const axes = Array.isArray(s.axes) ? s.axes : null;
+  if (!axes || !axes.length) {
+    problems.push('缺少 axes');
+  } else {
+    for (const key of AXIS_KEYS[radar]) {
+      const a = axes.find((x) => x && x.key === key);
+      if (!a) {
+        problems.push(`缺少轴 ${key}`);
+        continue;
+      }
+      const n = Number(a.score);
+      if (!Number.isFinite(n) || n < 1 || n > 5) problems.push(`轴 ${key} 分数无效: ${String(a.score)}`);
+      if (a.why != null && typeof a.why !== 'string') problems.push(`轴 ${key} 依据无效`);
+    }
+  }
+  if (typeof s.verdict !== 'string' || !s.verdict.trim()) problems.push('verdict 为空');
+  return problems;
+}
+
+export function isValidScore(s: Partial<ItemScore> | null | undefined, radar: Radar): s is ItemScore {
+  return scoreProblems(s, radar).length === 0;
+}
 
 export interface ScoreInput {
   title: string;
@@ -85,6 +216,32 @@ function recompute(radar: Radar, axes: AxisScore[]): number {
   return Math.round((sum / wsum) * 20);
 }
 
+/**
+ * 严格解析模型返回的五轴：五轴必须齐全，每轴必须是 1–5 的有限数值。
+ * 缺轴 / 0 / 越界 / 非数值一律判为无效（返回 null），绝不能兜成 1 分去覆盖旧分。
+ */
+export function parseAxes(raw: unknown, radar: Radar): AxisScore[] | null {
+  const list = (raw as { axes?: unknown } | null | undefined)?.axes;
+  if (!Array.isArray(list)) return null;
+  const out: AxisScore[] = [];
+  for (const key of AXIS_KEYS[radar]) {
+    const a = list.find((x) => x && typeof x === 'object' && (x as { key?: unknown }).key === key) as
+      | { score?: unknown; why?: unknown }
+      | undefined;
+    if (!a) return null;
+    const rawScore = a.score;
+    const n =
+      typeof rawScore === 'number'
+        ? rawScore
+        : typeof rawScore === 'string' && rawScore.trim() !== ''
+          ? Number(rawScore)
+          : NaN;
+    if (!Number.isFinite(n) || n < 1 || n > 5) return null;
+    out.push({ key, score: n, why: String(a.why ?? '').slice(0, 120) });
+  }
+  return out;
+}
+
 /** 总分到这条线以上，也要独立再打一遍。 */
 
 /** 判语 / 选题提示是否还带着旧的「评审腔」（要不要再让模型改一遍口吻）。 */
@@ -132,7 +289,12 @@ const GAME_VOICE_FIX_SYSTEM = `你是 TapTap 游戏频道的编辑。下面是�
 3. 原文没有可留的数字就写最具体的那条事实。
 只输出 JSON：{"verdict":"…"}`;
 
-export async function fixVoice(v: string, a: string, cfg: ReturnType<typeof llmConfig>): Promise<{ verdict?: string; angle?: string } | null> {
+export async function fixVoice(
+  v: string,
+  a: string,
+  cfg: ReturnType<typeof llmConfig>,
+  opts: { rethrowBudget?: boolean } = {}
+): Promise<{ verdict?: string; angle?: string } | null> {
   try {
     const ask = (maxTokens: number) =>
       chatJson<{ verdict?: string; angle?: string }>(`原判语：${v}\n原提示：${a}`, {
@@ -147,6 +309,8 @@ export async function fixVoice(v: string, a: string, cfg: ReturnType<typeof llmC
     if (!r || !r.verdict) console.log('[voice] 改写无结果/缺 verdict', String(r ?? 'null').slice(0, 120));
     return r;
   } catch (e) {
+    // 评分流程遇到调用上限要中断并保留旧分；存量清洗仍维持原来的尽力而为。
+    if (opts.rethrowBudget && e instanceof BudgetExceeded) throw e;
     console.log('[voice] 改写失败', String(e).slice(0, 160));
     return null;
   }
@@ -171,8 +335,10 @@ export async function fixGameVoice(v: string, facts: string, cfg: ReturnType<typ
   }
 }
 
-export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemScore | null> {
+export async function scoreItem(input: ScoreInput, radar: Radar): Promise<DetailedItemScore | null> {
   const cfg = llmConfig();
+  const meta = promptMetaFor(radar);
+  const promptVersion = meta.version;
   const system = prompt(radar === 'topic' ? 'radar-topic.md' : 'radar-game.md');
   const user = `请按你的评分标准给下面这条内容打分。\n\n---\n${itemBlock(input)}\n---`;
 
@@ -183,16 +349,32 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
   let first = await chatJson<RawParsed>(user, { system, model, temperature: 0.2, maxTokens: firstBudget });
   // flash 档模型的推理有时候会把输出预算吃光，JSON 被截断。
   // 这类失败只是「话没说完」，不是判断错误，给一次更大的预算重试比直接丢掉划算。
-  if (!first || !Array.isArray(first.axes)) {
+  let firstAxes = parseAxes(first, radar);
+  if (!firstAxes) {
     first = await chatJson<RawParsed>(user, { system, model, temperature: 0.2, maxTokens: 3200 });
+    firstAxes = parseAxes(first, radar);
   }
-  if (!first || !Array.isArray(first.axes)) return null;
+  if (!first || !firstAxes) return null;
 
-  let axes: AxisScore[] = first.axes
-    .filter((a) => a && typeof a.key === 'string')
-    .map((a) => ({ key: a.key, score: Number(a.score) || 1, why: String(a.why ?? '').slice(0, 120) }));
+  let axes: AxisScore[] = firstAxes;
 
   let total = recompute(radar, axes);
+  const gates: ScoreGate[] = [];
+  const makeRound = (raw: RawParsed, roundAxes: AxisScore[], roundTotal: number, temperature: number): ScoreRound => ({
+    total: roundTotal,
+    modelTotal: typeof raw.total === 'number' ? raw.total : undefined,
+    axes: roundAxes.map((a) => ({ ...a })),
+    verdict: typeof raw.verdict === 'string' ? raw.verdict : undefined,
+    angle: raw.angle != null ? String(raw.angle).slice(0, 300) : undefined,
+    against: raw.against != null ? String(raw.against).slice(0, 300) : undefined,
+    games: Array.isArray(raw.games) ? raw.games.filter(Boolean).map(String).slice(0, 6) : [],
+    promptVersion,
+    model,
+    temperature,
+  });
+  const initial: ScoreRound = makeRound(first, axes, total, 0.2);
+  let recheck: ScoreRound | null = null;
+  let recheckAttempted = false;
 
   // AIHOT 的双打分精神：分数贴着门槛时再打一次，取均值降低随机性。
   // 这里不做无脑两遍，只在「可能改变结论」的区间复检，省 token。
@@ -203,20 +385,33 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
   // 区间收窄到 ±4：±8 时约 35% 的题要复检，复检只对「结论可能翻」的边界有意义，
   // ±4 覆盖了绝大多数翻分情况（35% → 22%），另保留高分复检。
   if (radar === 'topic' && (Math.abs(total - threshold) <= 4 || total >= HIGH_SCORE_RECHECK)) {
+    recheckAttempted = true;
     let second = await chatJson<RawParsed>(user, { system, model, temperature: 0.6, maxTokens: 1600 });
     // 复检这一遍也会被截断（1600 预算同样可能被推理吃光），失败时给一次 3200 的补考。
-    if (!second || !Array.isArray(second.axes)) {
+    let axes2: AxisScore[] | null = parseAxes(second, radar);
+    if (!axes2) {
       second = await chatJson<RawParsed>(user, { system, model, temperature: 0.6, maxTokens: 3200 });
+      axes2 = parseAxes(second, radar);
     }
-    if (second && Array.isArray(second.axes)) {
-      const axes2: AxisScore[] = second.axes
-        .filter((a) => a && typeof a.key === 'string')
-        .map((a) => ({ key: a.key, score: Number(a.score) || 1, why: String(a.why ?? '').slice(0, 120) }));
+    if (second && axes2) {
       const total2 = recompute(radar, axes2);
+      recheck = makeRound(second, axes2, total2, 0.6);
+      const beforeTotal = total;
       // 两次分歧大就取低值（保守，防止单次抬分把噪音送进精选）
       total = Math.abs(total - total2) > 12 ? Math.min(total, total2) : Math.round((total + total2) / 2);
       // 保留「拆分与总分对得上」的那一轮，否则卡片上五个轴算出来不是这个总分
-      if (Math.abs(total2 - total) < Math.abs(recompute(radar, axes) - total)) axes = axes2;
+      const pickRecheck = Math.abs(total2 - total) < Math.abs(recompute(radar, axes) - total);
+      if (pickRecheck) axes = axes2;
+      gates.push({
+        gate: 'recheck_blend',
+        before: beforeTotal,
+        recheckTotal: total2,
+        after: total,
+        detail: Math.abs(beforeTotal - total2) > 12 ? '两轮分歧大于 12，取低值' : '两轮取均值',
+        axesFrom: pickRecheck ? 'recheck' : 'initial',
+      });
+    } else {
+      gates.push({ gate: 'recheck_unavailable', detail: '复评未返回有效 axes，保留初评结果' });
     }
   }
 
@@ -224,21 +419,33 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
   // 没有评价数、媒体评测、实机体验，品质最多 2 分，且总分不得越过门槛
   // —— 否则「题材对 + 窗口开 + 没代理」就能把一个没人玩过的东西推到 73 分。
   if (radar === 'game' && input.storePage) {
+    const beforeTotal = total;
+    let changedQuality = false;
     axes = axes.map((a) =>
       a.key === 'quality' && a.score > 2
-        ? { ...a, score: 2, why: `商店页只有官方简介、无评价与实机证据，品质按未验证处理（模型原评 ${a.score}）` }
+        ? ((changedQuality = true), { ...a, score: 2, why: `商店页只有官方简介、无评价与实机证据，品质按未验证处理（模型原评 ${a.score}）` })
         : a
     );
     const capped = Math.min(recompute(radar, axes), 68);
     total = Math.min(total, capped);
+    gates.push({
+      gate: 'store_page_quality_cap',
+      before: beforeTotal,
+      after: total,
+      detail: changedQuality ? '商店页无评价与实机证据，品质按未验证处理，总分封顶 68' : '商店页总分封顶 68',
+    });
   }
 
   // 品质地板：没有任何外部证据（评价/评测/实机）的作品，其余四项再好也只是「可能能谈」，
   // 不是「值得谈」。所以品质 2 分封顶 55、3 分封顶 72 —— 让它排在门槛之下先观察。
   if (radar === 'game') {
+    const beforeTotal = total;
     const q = axes.find((a) => a.key === 'quality')?.score ?? 0;
     if (q <= 2) total = Math.min(total, 55);
     else if (q === 3) total = Math.min(total, 72);
+    if (total !== beforeTotal) {
+      gates.push({ gate: 'quality_floor', before: beforeTotal, after: total, detail: `品质 ${q} 分封顶` });
+    }
   }
 
   // 时间窗硬闸：已上线超过一年、又不是进入新地区/新平台的事件，不该占重点游戏队列。
@@ -250,6 +457,7 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
       total = Math.min(total, 65);
       if (total !== before) {
         axes = [...axes];
+        gates.push({ gate: 'age_window_cap', before, after: total, detail: `已上线 ${m[1]} 天，超过一年封顶 65` });
       }
     }
   }
@@ -260,11 +468,15 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
   let verdictText = pruneVerdict(String(first.verdict ?? '').trim());
   if (!verdictText) throw new Error('模型没给结论（verdict 为空），按失败重评');
   let angleText = first.angle ? String(first.angle).slice(0, 300) : undefined;
+  let voiceFix: ScoreBasis['voiceFix'];
 
   // 提示词里写了「不要用值得做开头 / 要用可以考虑这样写开头」，但模型只有六成遵守。
   // 越界时不重打分（分数已经稳定），只花一次很小的调用把这两句改成编辑口吻。
   if (radar === 'topic' && voiceNeedsFix(verdictText, angleText || '')) {
-    const fixed = await fixVoice(verdictText, angleText || '', cfg);
+    const beforeVerdict = verdictText;
+    const beforeAngle = angleText;
+    const fixed = await fixVoice(verdictText, angleText || '', cfg, { rethrowBudget: true });
+    voiceFix = { attempted: true };
     if (fixed) {
       const v2 = String(fixed.verdict ?? '').trim();
       const a2 = String(fixed.angle ?? '').trim();
@@ -274,20 +486,79 @@ export async function scoreItem(input: ScoreInput, radar: Radar): Promise<ItemSc
       if (aOk) angleText = a2.slice(0, 300);
       if (!vOk || !aOk) console.log('[voice] 改写后仍不合规', JSON.stringify({ v: v2.slice(0, 50), a: a2.slice(0, 50) }));
     }
+    voiceFix.verdictChanged = verdictText !== beforeVerdict;
+    voiceFix.angleChanged = angleText !== beforeAngle;
   }
 
-  return {
+  const games = Array.isArray(first.games) ? first.games.filter(Boolean).map(String).slice(0, 6) : [];
+  const against = first.against ? String(first.against).slice(0, 300) : undefined;
+  const scoredAt = new Date().toISOString();
+  const finalVerdict = verdictText.slice(0, 200);
+  const finalAxes = axes.map((a) => ({ key: a.key, score: a.score, why: a.why }));
+  const why: Record<string, string> = {};
+  for (const a of finalAxes) why[a.key] = a.why;
+  const facts = input.facts ?? undefined;
+  const basis: ScoreBasis = {
+    weights: { ...WEIGHTS[radar] },
+    axes: finalAxes.map((a) => ({ ...a })),
+    why,
+    verdict: finalVerdict,
+    angle: angleText,
+    against,
+    games,
+    facts,
+    gates: gates.slice(),
+    rawInitial: {
+      verdict: typeof first.verdict === 'string' ? first.verdict : undefined,
+      angle: first.angle != null ? String(first.angle).slice(0, 300) : undefined,
+      against: first.against != null ? String(first.against).slice(0, 300) : undefined,
+      games: Array.isArray(first.games) ? first.games.filter(Boolean).map(String).slice(0, 6) : [],
+    },
+  };
+  if (voiceFix) basis.voiceFix = voiceFix;
+  const audit: ScoreAudit = {
+    schema: 1,
+    promptVersion,
+    promptSha256: meta.sha256,
+    promptFiles: meta.files,
+    model,
+    scoredAt,
+    weights: { ...WEIGHTS[radar] },
+    initial,
+    recheck,
+    recheckAttempted,
+    final: {
+      total,
+      axes: finalAxes.map((a) => ({ ...a })),
+      verdict: finalVerdict,
+      angle: angleText,
+      against,
+      games,
+      facts,
+    },
+    basis,
+    gates: gates.slice(),
+  };
+  const result: DetailedItemScore = {
     radar,
     total,
-    axes,
-    verdict: verdictText.slice(0, 200),
+    axes: finalAxes,
+    verdict: finalVerdict,
     angle: angleText,
-    against: first.against ? String(first.against).slice(0, 300) : undefined,
-    games: Array.isArray(first.games) ? first.games.filter(Boolean).map(String).slice(0, 6) : [],
-    facts: input.facts ?? undefined,
+    against,
+    games,
+    facts,
     model,
-    scoredAt: new Date().toISOString(),
+    scoredAt,
+    initial,
+    recheck,
+    promptVersion,
+    basis,
+    audit,
   };
+  const problems = scoreProblems(result, radar);
+  if (problems.length) throw new Error(`评分结果校验失败：${problems.join('；')}`);
+  return result;
 }
 
 export function thresholdFor(radar: Radar, tier: number): number {

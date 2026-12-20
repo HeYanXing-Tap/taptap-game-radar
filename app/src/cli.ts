@@ -4,7 +4,8 @@ import { backfillAppids, discoverSteam } from './discover.ts';
 import { importBiliDiscover } from './bili-import.ts';
 import { hypeAll, lookupGame } from './steam.ts';
 import { syncSources, toSourceRow } from './sources.ts';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { fetchSource } from './collector.ts';
 import { cluster, computeHeat, mergeTopTopicEvents } from './cluster.ts';
 import { scorePending, board, recordRun } from './pipeline.ts';
@@ -13,9 +14,11 @@ import { translatePending } from './translate.ts';
 import { activeTrackAppids, recordTodayFromCache, refreshReviews, rising } from './snapshots.ts';
 import { calibrate, formatCalibration, loadLabels } from './calibrate.ts';
 import { prescreenQueue } from './prescreen.ts';
+import { bridgeSocialLeads } from './social-lead.ts';
 import { buildDigest, replayDigests } from './digest.ts';
 import { runSocial } from './social.ts';
 import { runNotify } from './notify.ts';
+import { buildRunSignalFile, runAlertCheck } from './alerts.ts';
 import { polishVoice } from './polish.ts';
 import { currentPoolAppids, exportStatic, prefetchExportMedia, prune } from './export.ts';
 import { serve } from './server.ts';
@@ -270,6 +273,14 @@ async function main(): Promise<void> {
       step('聚簇');
       const cl = await cluster();
       step('预筛（标题粗排，便宜）');
+      // 社媒（B站/YouTube）里只有 social_items、主库 items 还没有的作品线索，先桥接进主库，
+      // 再照常走常规预筛 + 细评（不自动及格、不额外起模型）。幂等：按原链接只插一次。
+      let slead = { scanned: 0, inserted: 0, dupUrl: 0, dupTitle: 0, noEvidence: 0, tooOld: 0 };
+      try {
+        slead = bridgeSocialLeads({ days: 7 });
+      } catch (e) {
+        log(`社媒线索桥接失败，跳过：${(e as Error).message}`);
+      }
       // 轻量轮的窗口可以收窄：更早的条目早间全量已经筛过，这里只需要覆盖「今天新抓的」
       // 预筛窗口与细评窗口保持一致（topic 3 天、game 7 天）：窗口不一致时，
       // 预筛没筛到的条目会被细评放行（p.id NULL），既漏筛又烧钱。
@@ -312,7 +323,7 @@ async function main(): Promise<void> {
       }
       step('日报');
       const d = await buildDigest();
-      recordRun(light ? 'run-light' : 'run', started, { collect: c, discover: dc, bili: bc, cluster: cl, translate: tr, prescreen: { topic: pt, game: pg }, topic: t, game: g, topMerge: mt, snapshot: { rows: snap }, digest: { topicCount: d.topicCount, gameCount: d.gameCount }, llm: stats });
+      recordRun(light ? 'run-light' : 'run', started, { collect: c, discover: dc, bili: bc, cluster: cl, socialLead: slead, translate: tr, prescreen: { topic: pt, game: pg }, topic: t, game: g, topMerge: mt, snapshot: { rows: snap }, digest: { topicCount: d.topicCount, gameCount: d.gameCount }, llm: stats });
       log(`完成。选题 ${d.topicCount} 条，重点游戏 ${d.gameCount} 条。`);
       return;
     }
@@ -504,6 +515,44 @@ async function main(): Promise<void> {
       return;
     }
 
+    case 'alert': {
+      const dataDir = flag('data-dir') ?? fileURLToPath(new URL('../public/data/', import.meta.url));
+      const usageLogPath = flag('usage-log');
+      if (flag('emit-signal')) {
+        const sf = buildRunSignalFile({
+          dataDir,
+          usageLogPath,
+          run: {
+            id: process.env.GITHUB_RUN_ID,
+            status: flag('run-status') ?? process.env.ALERT_RUN_STATUS ?? null,
+            url: flag('run-url') ?? process.env.ALERT_RUN_URL,
+            mode: flag('run-mode') ?? process.env.ALERT_RUN_MODE,
+          },
+        });
+        writeFileSync(flag('emit-signal')!, JSON.stringify(sf) + '\n');
+        console.log(`告警信号已写入 ${flag('emit-signal')}（${Object.keys(sf.counts || {}).length} 条线，模型 ${sf.model ? '有' : '无'}，源 ${sf.sources?.length ?? '未知'}）`);
+        return;
+      }
+      const res = await runAlertCheck({
+        dry: has('dry'),
+        periodic: has('periodic'),
+        afterRun: has('after-run'),
+        runStatus: flag('run-status') ?? process.env.ALERT_RUN_STATUS ?? null,
+        runUrl: flag('run-url') ?? process.env.ALERT_RUN_URL ?? undefined,
+        runMode: flag('run-mode') ?? process.env.ALERT_RUN_MODE ?? undefined,
+        signalFile: flag('signal-file') ?? process.env.ALERT_SIGNAL_FILE ?? undefined,
+        dataDir,
+        usageLogPath,
+      });
+      if (res.skipped) {
+        console.log(`故障私信检查跳过：${res.reason || 'skipped'}`);
+        return;
+      }
+      console.log(`故障私信检查：发现 ${res.incidents.length} 个故障状态 / 触发通知 ${res.actions.length} 条 / 已发送 ${res.sent} / 失败 ${res.failed}`);
+      if (res.failed) process.exitCode = 1;
+      return;
+    }
+
     default: {
       console.log(`
 游戏资讯雷达  ——  选题雷达 + 作品雷达
@@ -520,6 +569,7 @@ async function main(): Promise<void> {
   node src/cli.ts status             数据概览 + 信源健康度
   node src/cli.ts hot                当前热点
   node src/cli.ts notify [--dry] [--test --to=a@b.com]  飞书订阅早报（读订阅名单表）
+  node src/cli.ts alert --after-run | --periodic [--dry]  故障私信（发给 ALERT_EMAIL，缺配置不发）
 
 首次使用：cp .env.example .env，填 LLM_API_KEY，然后 npm run run
 `);

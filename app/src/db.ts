@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { DB_PATH, DATA_DIR } from './config.ts';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { DB_PATH, DATA_DIR, SOURCES_PATH } from './config.ts';
+import { isBiliWorkLead } from './worklead.ts';
 
 mkdirSync(DATA_DIR, { recursive: true });
 
@@ -163,10 +164,52 @@ ensureColumn('scores', 'facts', 'TEXT');
 ensureColumn('games', 'bili_json', 'TEXT');
 ensureColumn('games', 'bili_at', 'TEXT');
 
-// 老数据的 topic_only 补标：B站 UP 主视频是选题素材，不进重点游戏队列。
-db.exec(`UPDATE items SET topic_only = 1
-         WHERE topic_only = 0
-           AND source_id IN (SELECT id FROM sources WHERE type = 'bili')`);
+// topic_only 补标：B站 UP 主视频默认是选题素材，不进重点游戏队列；
+// 但「作品线索」类（自研新作 / 开发日志 / 试玩发布 / 商店页…）要能进游戏雷达，
+// 所以要按标题逐条判定，不能对 type='bili' 一刀切。
+// 每次打开库都重算：规则更新后存量数据也会自动纠正。发现层伪信源（bili_discover）
+// 与 clueOnly 源本身就是作品线索，不参与这个标记。
+const CLUE_ONLY_IDS = (() => {
+  const ids = new Set(['steam_discover', 'bili_discover']);
+  try {
+    const raw = JSON.parse(readFileSync(SOURCES_PATH, 'utf8')) as
+      | { sources?: Array<{ id?: string; clueOnly?: boolean }> }
+      | Array<{ id?: string; clueOnly?: boolean }>;
+    const list = Array.isArray(raw) ? raw : raw.sources ?? [];
+    for (const s of list) if (s?.id && s.clueOnly) ids.add(s.id);
+  } catch {
+    /* 没有 sources.json 时只认两个伪信源 */
+  }
+  return [...ids].map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+})();
+/**
+ * 按「作品线索」规则重算 B站条目的 topic_only（工作线索=0，其余=1）。
+ * 启动时自动跑一遍；测试和规则更新后的存量修复也调用它。返回被改动的行数。
+ */
+export function refreshBiliTopicOnly(): number {
+  const rows = db
+    .prepare(
+      `SELECT i.id, i.title FROM items i JOIN sources s ON s.id = i.source_id
+        WHERE s.type IN ('bili', 'bili_rank') AND i.source_id NOT IN (${CLUE_ONLY_IDS})`
+    )
+    .all() as Array<{ id: number; title: string }>;
+  if (!rows.length) return 0;
+  const setTopicOnly = db.prepare('UPDATE items SET topic_only = ? WHERE id = ? AND topic_only <> ?');
+  let changed = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of rows) {
+      const flag = isBiliWorkLead(r.title) ? 0 : 1;
+      changed += Number(setTopicOnly.run(flag, r.id, flag).changes ?? 0);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return changed;
+}
+refreshBiliTopicOnly();
 
 /** ---------- 小工具 ---------- */
 
@@ -272,6 +315,138 @@ export function one<T>(sql: string, ...params: (string | number | null)[]): T | 
 }
 export function exec(sql: string, ...params: (string | number | null)[]): void {
   db.prepare(sql).run(...params);
+}
+
+/** 把时间规整成 ISO UTC；缺失或非法返回 null，绝不用当前时间/其它时间顶替。 */
+export function isoUtcOrNull(value: unknown): string | null {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  if (!raw) return null;
+  const t = Date.parse(raw);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/** 一组候选时间里最早的合法 ISO UTC；没有合法值返回 null。 */
+export function earliestIso(...values: unknown[]): string | null {
+  let best: string | null = null;
+  for (const v of values) {
+    const iso = isoUtcOrNull(v);
+    if (!iso) continue;
+    if (!best || Date.parse(iso) < Date.parse(best)) best = iso;
+  }
+  return best;
+}
+
+/** 事件 → 最早成员的真实采集时间（items.fetched_at）；缺失为 null。 */
+export function eventFirstCaptured(eventIds: Array<number | null | undefined>): Map<number, string | null> {
+  const ids = [
+    ...new Set(
+      eventIds.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && x > 0)
+    ),
+  ];
+  const out = new Map<number, string | null>();
+  for (const id of ids) out.set(id, null);
+  for (let i = 0; i < ids.length; i += 400) {
+    const chunk = ids.slice(i, i + 400);
+    const rows = q<{ event_id: number; fetched_at: string | null }>(
+      `SELECT event_id, fetched_at FROM items
+        WHERE event_id IN (${chunk.map(() => '?').join(',')})
+          AND fetched_at IS NOT NULL AND fetched_at <> ''`,
+      ...chunk
+    );
+    for (const r of rows) {
+      const iso = isoUtcOrNull(r.fetched_at);
+      if (!iso) continue;
+      const id = Number(r.event_id);
+      const prev = out.get(id) ?? null;
+      if (!prev || Date.parse(iso) < Date.parse(prev)) out.set(id, iso);
+    }
+  }
+  return out;
+}
+
+export interface GameCaptureRef {
+  names?: Array<string | null | undefined> | null;
+  appid?: string | number | null;
+}
+
+/**
+ * 游戏的可信首次采集时间：只认 games.first_at（首次入库时间，插入后不再改）。
+ * 不用 published_at（发布时间）、last_at / meta_json.fetchedAt（更新时间）、
+ * pool_seen.first_at（首次入池）；查不到或为空一律 null。
+ */
+export function gameFirstCapturedFor(refs: GameCaptureRef[]): Array<string | null> {
+  const names = new Set<string>();
+  const appids = new Set<string>();
+  for (const ref of refs) {
+    for (const raw of ref.names ?? []) {
+      const n = typeof raw === 'string' ? raw.trim() : '';
+      if (n) names.add(n);
+    }
+    const a = ref.appid == null ? '' : String(ref.appid).trim();
+    if (a) appids.add(a);
+  }
+
+  const byName = new Map<string, string>();
+  const byAppid = new Map<string, string>();
+  const keep = (map: Map<string, string>, key: string, value: unknown) => {
+    const iso = isoUtcOrNull(value);
+    if (!key || !iso) return;
+    const prev = map.get(key);
+    if (!prev || Date.parse(iso) < Date.parse(prev)) map.set(key, iso);
+  };
+
+  const nameList = [...names];
+  for (let i = 0; i < nameList.length; i += 400) {
+    const chunk = nameList.slice(i, i + 400);
+    const ph = chunk.map(() => '?').join(',');
+    const rows = q<{ name: string | null; name_cn: string | null; steam_appid: string | null; first_at: string | null }>(
+      `SELECT name, name_cn, steam_appid, first_at FROM games
+        WHERE name IN (${ph}) OR name_cn IN (${ph})`,
+      ...chunk,
+      ...chunk
+    );
+    for (const r of rows) {
+      if (r.name) keep(byName, r.name.trim(), r.first_at);
+      if (r.name_cn) keep(byName, r.name_cn.trim(), r.first_at);
+      if (r.steam_appid != null) keep(byAppid, String(r.steam_appid).trim(), r.first_at);
+    }
+  }
+
+  const appidList = [...appids];
+  for (let i = 0; i < appidList.length; i += 400) {
+    const chunk = appidList.slice(i, i + 400);
+    const rows = q<{ steam_appid: string | null; first_at: string | null }>(
+      `SELECT steam_appid, first_at FROM games
+        WHERE steam_appid IN (${chunk.map(() => '?').join(',')})`,
+      ...chunk
+    );
+    for (const r of rows) {
+      if (r.steam_appid != null) keep(byAppid, String(r.steam_appid).trim(), r.first_at);
+    }
+  }
+
+  return refs.map((ref) => {
+    const names = (ref.names ?? [])
+      .map((raw) => (typeof raw === 'string' ? raw.trim() : ''))
+      .filter(Boolean);
+    const take = (cur: string | null, v: string | undefined) => {
+      if (!v) return cur;
+      if (!cur || Date.parse(v) < Date.parse(cur)) return v;
+      return cur;
+    };
+    // 优先按条目的主游戏名（game_key / games[0]）与 appid 匹配；别名只作兜底。
+    let primary: string | null = null;
+    let secondary: string | null = null;
+    if (names[0]) primary = take(primary, byName.get(names[0]));
+    const a = ref.appid == null ? '' : String(ref.appid).trim();
+    if (a) primary = take(primary, byAppid.get(a));
+    for (const n of names.slice(1)) secondary = take(secondary, byName.get(n));
+    return primary ?? secondary;
+  });
 }
 
 /**

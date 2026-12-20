@@ -1,0 +1,79 @@
+name: alert-watchdog
+
+# 告警的唯一检查者 / 唯一写者：
+#   - schedule 每小时 :37 巡检（站点 / 缺数据 / 超 90 分钟 / 零产出；覆盖「任务压根没启动」）
+#   - workflow_run 在 daily-radar 跑完后触发（运行失败含发布/部署步骤、模型、重要源、token；以及在发布之后才看到的真实 job 状态）
+# 独立的并发组和独立的告警状态文件（actions/cache 的 alert-state-*），
+# 不碰生产 radar-db-* 缓存，也不读取生产数据库。
+on:
+  schedule:
+    - cron: '37 * * * *'
+  workflow_run:
+    workflows: ["daily-radar"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: radar-alerts
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 取回告警状态（独立缓存，不是生产库）
+        uses: actions/cache/restore@v4
+        with:
+          path: .alert-state/alert-state.json
+          key: alert-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            alert-state-
+
+      - name: 准备本次运行上下文
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "ALERT_RUN_URL=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}" >> "$GITHUB_ENV"
+            echo "ALERT_RUN_STATUS=${{ github.event.workflow_run.conclusion }}" >> "$GITHUB_ENV"
+          fi
+
+      - name: 下载 daily 的告警信号
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p .alert-signal
+          gh run download "${{ github.event.workflow_run.id }}" --repo "$GITHUB_REPOSITORY" -n alert-signal -D .alert-signal             || echo "（没有信号文件：按仅有运行结论判断，其余信号未知）"
+
+      - name: 故障私信检查（唯一写者）
+        working-directory: app
+        env:
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          ALERT_STATE_PATH: ${{ github.workspace }}/.alert-state/alert-state.json
+          ALERT_RUN_URL: ${{ env.ALERT_RUN_URL }}
+          ALERT_RUN_STATUS: ${{ env.ALERT_RUN_STATUS }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            node --disable-warning=ExperimentalWarning src/cli.ts alert --after-run --signal-file=../.alert-signal/alert-signal.json || true
+          else
+            node --disable-warning=ExperimentalWarning src/cli.ts alert --periodic || true
+          fi
+
+      - name: 保存告警状态
+        if: always() && hashFiles('.alert-state/alert-state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .alert-state/alert-state.json
+          key: alert-state-${{ github.run_id }}-${{ github.run_attempt }}

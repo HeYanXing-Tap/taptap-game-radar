@@ -1,0 +1,125 @@
+name: offline-audit
+
+# 独立离线回归：只读仓库与已有静态导出，不抓取、不调模型、不发飞书、不读 Secret。
+# 每个 test-*.mjs 都用独立 Node 进程运行，并在预加载守卫里禁用 fetch/WebSocket。
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # 零依赖：不跑 npm install，避免任何外部下载。
+      - name: 基线与业务自检（npm test）
+        working-directory: app
+        run: npm test
+
+      # 逐个独立进程运行 test-*.mjs；守卫只放行本机 127.0.0.1/localhost 的测试用 mock，
+      # 外部 fetch/WebSocket 一律抛错，确保回归不会触发外部调用。
+      # 排除已知需要真实联网的 test-bili-discover.mjs 与依赖本地快照库的 test-snapshots.mjs。
+      - name: 逐个离线运行 app/scripts/test-*.mjs
+        working-directory: app
+        run: |
+          set -euo pipefail
+          GUARD_DIR="$(mktemp -d)"
+          trap 'rm -rf "$GUARD_DIR"' EXIT
+          GUARD="$GUARD_DIR/guard.mjs"
+          cat > "$GUARD" <<'JS'
+          const originalFetch = globalThis.fetch;
+          const loopback = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+          globalThis.fetch = async (input, init) => {
+            let host = '';
+            try {
+              const raw = typeof input === 'string' || input instanceof URL
+                ? String(input)
+                : input && typeof input.url === 'string' ? input.url : '';
+              host = new URL(raw).hostname;
+            } catch {
+              host = '';
+            }
+            if (loopback.has(host)) return originalFetch(input, init);
+            throw new Error('offline regression: external network is disabled');
+          };
+          globalThis.WebSocket = class {
+            constructor() {
+              throw new Error('offline regression: external network is disabled');
+            }
+          };
+          JS
+          GUARD_URL="file://${GUARD}"
+          EXCLUDED=" scripts/test-bili-discover.mjs scripts/test-snapshots.mjs "
+          shopt -s nullglob
+          files=(scripts/test-*.mjs)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "没有 app/scripts/test-*.mjs"
+            exit 0
+          fi
+          for f in "${files[@]}"; do
+            case "$EXCLUDED" in
+              *" $f "*) echo "跳过需联网/需快照的测试：${f}"; continue ;;
+            esac
+            echo "::group::独立运行 ${f}"
+            node --disable-warning=ExperimentalWarning --import "$GUARD_URL" "$f"
+            echo "::endgroup::"
+          done
+
+  # 静态数据只读检出 gh-pages 的 data 目录；只分析 JSON，不执行 gh-pages 分支上的任何代码。
+  # gh-pages 缺失或目录为空时 audit 输出「未知」并以 0 退出，不让空数据把 CI 判红。
+  published-data-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 只读检出 main（只取体检脚本，不执行其他代码）
+        uses: actions/checkout@v4
+        with:
+          path: main
+          persist-credentials: false
+
+      - name: 只读检出 gh-pages/data
+        id: checkout-gh-pages
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: pages
+          sparse-checkout: data
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # 线上数据的异常（audit 退出码 1）只提示、不拖红代码 PR；
+      # audit 自身的参数/读取/脚本错误（退出码 2）仍以非 0 退出。报告始终保留。
+      - name: 离线体检线上静态数据（数据异常只提示，代码错误仍失败）
+        working-directory: main/app
+        env:
+          DATA_DIR: ${{ github.workspace }}/pages/data
+          PUBLISHED_AUDIT_REPORT: ${{ runner.temp }}/published-data-audit.md
+        run: bash scripts/published-audit.sh "$DATA_DIR"
+
+      - name: 上传线上体检报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-data-audit
+          path: ${{ runner.temp }}/published-data-audit.md
+          if-no-files-found: ignore

@@ -1,6 +1,6 @@
-import { exec, log, nowIso, q } from './db.ts';
-import { prefilter, scoreItem, thresholdFor } from './score.ts';
-import { evidenceScore, parseEvidence, stripLegacyFacts } from './evidence.ts';
+import { eventFirstCaptured, exec, gameFirstCapturedFor, isoUtcOrNull, log, nowIso, q } from './db.ts';
+import { isValidScore, prefilter, scoreItem, scoreProblems, thresholdFor, type DetailedItemScore, type ScoreAudit, type ScoreBasis, type ScoreRound } from './score.ts';
+import { evidenceBreakdown, evidenceScore, parseEvidence, stripLegacyFacts } from './evidence.ts';
 import { BudgetExceeded, stats } from './llm.ts';
 import { hasLlm, llmConfig } from './config.ts';
 import { PRESCREEN_CUTOFF, passesHotGate } from './prescreen.ts';
@@ -53,6 +53,46 @@ function parseHeatJson(raw: string | null | undefined): Record<string, number> |
   }
 }
 
+/** 评分 JSON 以旧格式（axes 数组）为主，审计信息挂在第一根轴上，读取时剥掉。 */
+function serializeScoreAxes(s: DetailedItemScore): string {
+  const axes = s.axes.map((a) => ({ key: a.key, score: a.score, why: a.why })) as Array<{
+    key: string;
+    score: number;
+    why: string;
+    audit?: ScoreAudit;
+  }>;
+  if (s.audit && axes.length) axes[0].audit = s.audit;
+  return JSON.stringify(axes);
+}
+
+function parseStoredAxes(raw: string): { axes: Array<{ key: string; score: number; why: string }>; audit?: ScoreAudit } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { axes: [] };
+  }
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { axes?: unknown }).axes)
+      ? ((parsed as { axes: unknown[] }).axes as unknown[])
+      : [];
+  let audit: ScoreAudit | undefined;
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const maybe = (parsed as { audit?: unknown }).audit;
+    if (maybe && typeof maybe === 'object') audit = maybe as ScoreAudit;
+  }
+  const axes: Array<{ key: string; score: number; why: string }> = [];
+  for (const it of list) {
+    if (!it || typeof it !== 'object') continue;
+    const a = it as Record<string, unknown>;
+    if (a.audit && typeof a.audit === 'object') audit = a.audit as ScoreAudit;
+    if (typeof a.key !== 'string') continue;
+    axes.push({ key: a.key, score: Number(a.score), why: String(a.why ?? '') });
+  }
+  return { axes, audit };
+}
+
 export async function scorePending(
   opts: ScoreRunOpts & { ids?: number[] }
 ): Promise<{ scored: number; failed: number; skipped: number }> {
@@ -95,7 +135,10 @@ export async function scorePending(
        )
        AND (? = 1 OR (p.id IS NOT NULL AND p.total >= ?) OR (? = 'game' AND s.id IN (${CLUE_ONLY_SOURCES})))
        -- 作品线索只对「重点游戏」有意义：选题雷达要的是能写成稿的事件。
-       AND (? = 'game' OR s.id NOT IN (${CLUE_ONLY_SOURCES}))`
+       AND (? = 'game' OR s.id NOT IN (${CLUE_ONLY_SOURCES}))
+       -- 选题素材（B站 UP 主视频等）不进重点游戏常规队列：必须在 LIMIT 前排除，
+       -- 否则会占满候选名额、挤掉真正的游戏条目；显式 --ids 定向重打不受此限。
+       AND (? = 'topic' OR i.topic_only = 0)`
      }
      -- 发现层的条目（Steam 榜单扫到的作品）优先评：它们本来就是「值得谈的标的」的候选，
      -- 分数低只是因为没有文章正文，不该因此排在几百条媒体稿后面。
@@ -112,6 +155,7 @@ export async function scorePending(
           new Date(Date.now() - Math.max(days, 21) * 86_400_000).toISOString(),
           opts.ignorePrescreen ? 1 : 0,
           PRESCREEN_CUTOFF[opts.radar],
+          opts.radar,
           opts.radar,
           opts.radar,
         ]),
@@ -132,11 +176,10 @@ export async function scorePending(
   let failed = 0;
   let skipped = candidates.length - eligible.length;
 
-  // 只清本次真会重打的行（截 limit 之后、且预筛过滤前）= 只覆盖、不丢失。
+  // 重打不再预删旧分：逐条打分并校验成功后才用单条 UPSERT 原子替换；
+  // 超时、失败、限额中断的条目保留原值，未被本轮选中的条目也不受影响。
   if (opts.redo && rows.length) {
-    const marks = rows.map(() => '?').join(',');
-    exec(`DELETE FROM scores WHERE radar = ? AND item_id IN (${marks})`, opts.radar, ...rows.map((r) => r.sid));
-    log(`[${opts.radar}] 重打：清掉 ${rows.length} 条旧分（仅本次将重打的条目）`);
+    log(`[${opts.radar}] 重打：逐条成功后替换旧分（失败/超时/限额保留原值）`);
   }
 
   // 逐条串行太慢：一条带推理的模型调用 20–60 秒，60 条要半小时以上。
@@ -267,6 +310,12 @@ export async function scorePending(
         failed++;
         return;
       }
+      const problems = scoreProblems(s, opts.radar);
+      if (problems.length) {
+        failed++;
+        log(`✗ 评分结果校验失败：${problems.join('；')}`);
+        return;
+      }
       // 重点游戏的分数不用模型的加权总分，改成「证据分」：
       // 体量/口碑/国内热度/媒体在说/涨速，都是能数出来的东西（见 src/evidence.ts）。
       if (opts.radar === 'game') {
@@ -281,7 +330,25 @@ export async function scorePending(
         )[0]?.n;
         ev.sources = srcN ?? 0;
         (ev as unknown as { facts?: string }).facts = s.facts ?? facts ?? '';
-        s.total = evidenceScore(ev);
+        const evidenceTotal = evidenceScore(ev);
+        s.total = evidenceTotal;
+        const audit = (s as DetailedItemScore).audit;
+        if (audit) {
+          const evidence = {
+            total: evidenceTotal,
+            breakdown: evidenceBreakdown(ev),
+            input: { ...ev },
+            facts: s.facts ?? facts ?? null,
+          };
+          audit.evidence = evidence;
+          audit.final.total = evidenceTotal;
+          audit.basis.evidence = evidence;
+        }
+      }
+      if (!isValidScore(s, opts.radar)) {
+        failed++;
+        log(`✗ 评分结果校验失败：${scoreProblems(s, opts.radar).join('；')}`);
+        return;
       }
       exec(
         `INSERT INTO scores (item_id, radar, total, axes_json, verdict, angle, games_json, against, model, scored_at, facts)
@@ -293,7 +360,7 @@ export async function scorePending(
         row.sid,
         opts.radar,
         s.total,
-        JSON.stringify(s.axes),
+        serializeScoreAxes(s as DetailedItemScore),
         s.verdict,
         s.angle ?? null,
         s.games ? JSON.stringify(s.games) : null,
@@ -376,6 +443,13 @@ export interface BoardEntry {
   stage_label?: string | null;
   /** 这条是什么时候被我们抓进来的。「今天新抓到」靠它判断，不能看文章的发布日。 */
   fetched_at?: string | null;
+  /** 真实首次采集时间（ISO UTC）：事件取最早成员，游戏取 games.first_at；缺失 null。 */
+  first_captured_at?: string | null;
+  /** 评分审计：初评/复评各轴与总分、取值依据、提示版本。 */
+  initial?: ScoreRound;
+  recheck?: ScoreRound | null;
+  promptVersion?: string;
+  basis?: ScoreBasis;
 }
 
 /** 精选：过了门槛的条目，按分数 + 事件热度排。 */
@@ -447,6 +521,8 @@ export function board(
   );
 
   const heatMap = new Map<number, { heat: number; sources: number }>();
+  const eventCaptures =
+    radar === 'topic' ? eventFirstCaptured(rows.map((r) => r.event_id)) : new Map<number, string | null>();
   for (const r of q<{ event_id: number; heat: number; sources: number }>(
     `SELECT e.id AS event_id, COUNT(DISTINCT i.source_id) AS sources,
             COUNT(DISTINCT i.source_id) AS heat
@@ -471,10 +547,16 @@ export function board(
     }
     const h = r.event_id ? heatMap.get(r.event_id) : undefined;
     const { axes_json, games_json, heat_json, ...rest } = r;
-    const parsedAxes = JSON.parse(axes_json) as Array<{ key: string; score: number; why: string }>;
+    const { axes: parsedAxes, audit: parsedAudit } = parseStoredAxes(axes_json);
     const quality = parsedAxes.find((a) => a.key === 'quality')?.score ?? 0;
-    out.push({
+    const entry: BoardEntry = {
       ...rest,
+      first_captured_at:
+        radar === 'topic'
+          ? r.event_id != null
+            ? eventCaptures.get(Number(r.event_id)) ?? isoUtcOrNull(r.fetched_at)
+            : isoUtcOrNull(r.fetched_at)
+          : null,
       facts: stripLegacyFacts(rest.facts),
       quality,
       games: games_json ? (JSON.parse(games_json) as string[]) : [],
@@ -483,7 +565,14 @@ export function board(
       event_heat: h?.heat ?? null,
       event_sources: h?.sources ?? null,
       also: 1,
-    });
+    };
+    if (parsedAudit) {
+      entry.initial = parsedAudit.initial;
+      entry.recheck = parsedAudit.recheck;
+      entry.promptVersion = parsedAudit.promptVersion;
+      entry.basis = parsedAudit.basis;
+    }
+    out.push(entry);
     if (r.event_id) seenEvent.set(r.event_id, out[out.length - 1]);
     if (out.length >= limit) break;
   }
@@ -553,6 +642,15 @@ export function board(
         }
       }
     }
+    const captures = gameFirstCapturedFor(
+      out.map((e) => ({
+        names: [e.game_key || e.games?.[0], ...(e.games ?? [])],
+        appid: e.appid,
+      }))
+    );
+    out.forEach((e, i) => {
+      e.first_captured_at = captures[i] ?? null;
+    });
   }
 
   return out;
@@ -660,4 +758,3 @@ const CLUE_ONLY_SOURCES = [
 ]
   .map((id) => `'${id}'`)
   .join(',');
-

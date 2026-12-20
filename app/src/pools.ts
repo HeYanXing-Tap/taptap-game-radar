@@ -7,7 +7,7 @@
  *
  *   1. 抢跑（upcoming）：还没上线/只有 Demo。价值不在评价数（还没有），而在
  *      「国内有没有人在聊」「有没有策展/垂媒背书」。窗口最早，动作是去要 build。
- *   2. 首发（launch）：上线 1–14 天。看首周口碑与日增评价——卖得动没动，数据会说话。
+ *   2. 首发（launch）：上线 0–14 天（含首发当天）。看首周口碑与日增评价——卖得动没动，数据会说话。
  *      第 8 天起按天扣分，保证首周新作优先排在前排，不和「上了三周才起量」的混排。
  *   3. 黑马（surge）：上线 15–180 天、评价还没爆。必须有「近期起量」的硬信号
  *      （评价涨速，或 B 站近 14 天新视频），宁缺毋滥——老口碑不等于黑马。
@@ -139,10 +139,13 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
   const heat = soloHot ? Math.max(median, topPlay) : median;
   const sources = e.event_sources ?? 0;
   const age = ageOf(e);
+  // 商店页没写发售日 ≠ 尚未发售：未知日期要单独标出来，不能混进抢跑池。
+  const dateUnknown = /发售日期未知/.test(facts);
   const upcoming = age == null;
   // 徽标必须跟着「最新事实」走。stage_label 是抓取那天由商店页状态写死的，
   // 而 facts 里的年龄是打分时重新读到的——不刷新就会出现「事实写上线 9 天、徽标还停在尚未发售」。
   if (age !== null && age >= 0) e.stage_label = age <= 14 ? `首发 ${age} 天` : `上线 ${age} 天`;
+  else if (dateUnknown) e.stage_label = '发售日期未知';
   else if (/尚未发售（页面显示即将推出）/.test(facts)) e.stage_label = '尚未发售';
 
   // --- 全局硬过滤：这三类不进入任何池 ---
@@ -161,7 +164,7 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
     // B 站那 5.3 万「播放」是别人标题里的 PR 剪辑。
     // 所以抢跑池只收「Steam 页面明确标着即将推出」的作品；查不到 appid 的留在候选池观察。
     const steamKnown = /Steam 页面为《/.test(facts);
-    const steComing = /尚未发售（页面显示即将推出）/.test(facts);
+    const steComing = !dateUnknown && /尚未发售（页面显示即将推出）/.test(facts);
     if (!steamKnown || !steComing) return null;
     // 抢跑：还没有评价，只能看「国内有没有人在聊」。
     // 光有「B 站有 N 条」不算——搜索只取前 5 条，条数很容易撞满，得看中位数。
@@ -229,7 +232,7 @@ export function poolOf(e: PooledEntry, input: PoolInput = {}): PooledEntry | nul
 
   const a = age ?? 0;
   const major = isMajorPublisher(e.publishers);
-  if (a >= 1 && a <= 14) {
+  if (a >= 0 && a <= 14) {
     // 没有评价数就没法判断卖得动不动，别用 0 假装「零评价」。
     if (!reviewsKnown) return null;
     // 首发池的底线：要么 Steam 上有 30 条以上评价（说明真有人买），

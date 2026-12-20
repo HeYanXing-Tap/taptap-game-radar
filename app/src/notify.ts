@@ -66,6 +66,8 @@ export interface NotifyItem {
   line: string;
   meta: string;
   score: number;
+  /** 重点游戏所属池子（抢跑/首发/黑马/创意新游）；其余栏目为空。 */
+  stage?: string;
 }
 
 export interface NotifySection {
@@ -249,7 +251,14 @@ export function buildTopicItems(entries: any[], limit = 999): NotifyItem[] {
     .slice(0, limit);
 }
 
-/** 重点游戏：四个池子（抢跑/首发/黑马/创意新游）各取前 N，按池子顺序排。 */
+const GAME_STAGE_ORDER = ['upcoming', 'launch', 'surge', 'fresh'] as const;
+
+function gameIdentity(it: NotifyItem): string {
+  const m = /^game:[^:]+:(.+)$/.exec(it.key || '');
+  return cleanText(m ? m[1] : it.key || it.title).toLowerCase();
+}
+
+/** 重点游戏：四个池子（抢跑/首发/黑马/创意新游）各取前 N，按池子顺序排；同款跨池只留先出现的。 */
 export function buildGameItems(entries: any[], fresh: any[] = [], perStage = 2): NotifyItem[] {
   const byStage: Record<string, any[]> = {};
   for (const e of entries || []) {
@@ -261,14 +270,16 @@ export function buildGameItems(entries: any[], fresh: any[] = [], perStage = 2):
     (byStage.fresh ||= []).push({ ...e, stage: 'fresh' });
   }
   const out: NotifyItem[] = [];
-  for (const stage of ['upcoming', 'launch', 'surge', 'fresh']) {
+  const seen = new Set<string>();
+  for (const stage of GAME_STAGE_ORDER) {
     const list = (byStage[stage] || [])
       .slice()
-      .sort((a, b) => Number(b.stage_score ?? 0) - Number(a.stage_score ?? 0))
-      .slice(0, perStage);
+      .sort((a, b) => Number(b.stage_score ?? 0) - Number(a.stage_score ?? 0));
+    let taken = 0;
     for (const e of list) {
+      if (taken >= perStage) break;
       const name = cleanText(e.game_key || e.games?.[0] || e.title);
-      out.push({
+      const item: NotifyItem = {
         key: `game:${stage}:${e.game_key || e.item_id}`,
         module: 'game',
         title: name,
@@ -276,7 +287,13 @@ export function buildGameItems(entries: any[], fresh: any[] = [], perStage = 2):
         line: clip(cleanText(e.verdict || e.pool_why || ''), 85),
         meta: [GAME_STAGE_LABEL[stage], `${Math.round(Number(e.stage_score ?? 0))} 分`].join(' · '),
         score: Number(e.stage_score ?? 0),
-      });
+        stage,
+      };
+      const ident = gameIdentity(item);
+      if (seen.has(ident)) continue;
+      seen.add(ident);
+      out.push(item);
+      taken++;
     }
   }
   return out;
@@ -300,8 +317,12 @@ export function buildSocialItems(entries: any[], limit = 999): NotifyItem[] {
     .slice(0, limit);
 }
 
-/** 从公开数据目录读三个栏目：topic-1（近 24h 选题）、game-14（含 fresh）、social-48。 */
-export function loadModuleData(dataDir: string = PUBLIC_DATA, perStage = 2): ModuleData {
+/**
+ * 从公开数据目录读三个栏目：topic-1（近 24h 选题）、game-14（含 fresh）、social-48。
+ * 默认保留每个池子的全部候选，交给 composeSections 先剔历史与重复、再保一/补齐；
+ * 显式传 perStage 可只留每池前 N（兼容旧调用）。
+ */
+export function loadModuleData(dataDir: string = PUBLIC_DATA, perStage: number = Number.POSITIVE_INFINITY): ModuleData {
   const read = (file: string) => JSON.parse(readFileSync(join(dataDir, file), 'utf8'));
   const topicJson = read('topic-1.json');
   const gameJson = read('game-14.json');
@@ -315,6 +336,90 @@ export function loadModuleData(dataDir: string = PUBLIC_DATA, perStage = 2): Mod
 
 // —— 选择与卡片 ——
 
+function gameStageOf(it: NotifyItem): string {
+  if (it.stage && GAME_STAGE_LABEL[it.stage]) return it.stage;
+  const m = /^game:([^:]+):/.exec(it.key || '');
+  if (m && GAME_STAGE_LABEL[m[1]]) return m[1];
+  const label = cleanText(it.meta).split(' · ')[0];
+  for (const [key, val] of Object.entries(GAME_STAGE_LABEL)) if (val === label) return key;
+  return '';
+}
+
+function stageRank(stage: string): number {
+  const i = (GAME_STAGE_ORDER as readonly string[]).indexOf(stage);
+  return i >= 0 ? i : GAME_STAGE_ORDER.length;
+}
+
+/**
+ * 重点游戏挑选：先剔掉已发历史与当前重复，再给每个还有货的池子保底一条，
+ * 余下名额按原优先（池序→池内分）补齐；每池最多 perStage 条、总量最多 maxTotal。
+ */
+function selectGameItems(list: NotifyItem[], sent: Set<string>, maxTotal: number, perStage: number): NotifyItem[] {
+  const total = Math.max(0, Math.floor(Number(maxTotal) || 0));
+  const cap = Math.max(0, Math.floor(Number(perStage) || 0));
+  if (!total || !cap) return [];
+  const sentKeys = sent ?? new Set<string>();
+  const sentIds = new Set<string>();
+  for (const key of sentKeys) {
+    const m = /^game:[^:]+:(.+)$/.exec(String(key || ''));
+    const id = cleanText(m ? m[1] : '').toLowerCase();
+    if (id) sentIds.add(id);
+  }
+  const indexed = (list || []).map((it, idx) => ({
+    it,
+    idx,
+    order: 0,
+    stage: gameStageOf(it),
+    title: cleanText(it.title).toLowerCase(),
+    id: gameIdentity(it),
+  }));
+  indexed.sort(
+    (a, b) =>
+      stageRank(a.stage) - stageRank(b.stage) ||
+      Number(b.it.score ?? 0) - Number(a.it.score ?? 0) ||
+      a.idx - b.idx
+  );
+  indexed.forEach((row, i) => (row.order = i));
+  const candidates: typeof indexed = [];
+  const seen = new Set<string>();
+  for (const row of indexed) {
+    if (sentKeys.has(row.it.key) || (row.id && sentIds.has(row.id))) continue;
+    const keys = [`id:${row.id}`, row.title ? `title:${row.title}` : ''].filter(Boolean);
+    if (keys.some((k) => seen.has(k))) continue;
+    for (const k of keys) seen.add(k);
+    candidates.push(row);
+  }
+
+  const byPool = new Map<string, typeof candidates>();
+  for (const row of candidates) {
+    const pool = row.stage || '';
+    if (!byPool.has(pool)) byPool.set(pool, []);
+    byPool.get(pool)!.push(row);
+  }
+  const chosen: typeof candidates = [];
+  const chosenRows = new Set<(typeof candidates)[number]>();
+  const countByPool = new Map<string, number>();
+  const take = (pool: string, row: (typeof candidates)[number]) => {
+    chosen.push(row);
+    chosenRows.add(row);
+    countByPool.set(pool, (countByPool.get(pool) || 0) + 1);
+  };
+  // 1) 每个还有候选的池子先保一条（池序：抢跑→首发→黑马→创意新游）
+  for (const [pool, rows] of byPool) {
+    if (chosen.length >= total) break;
+    take(pool, rows[0]);
+  }
+  // 2) 余下名额按原优先（池序→池内分）补，池内不超过上限
+  for (const row of candidates) {
+    if (chosen.length >= total) break;
+    if (chosenRows.has(row)) continue;
+    const pool = row.stage || '';
+    if ((countByPool.get(pool) || 0) >= cap) continue;
+    take(pool, row);
+  }
+  return chosen.sort((a, b) => a.order - b.order).map((row) => row.it);
+}
+
 export function composeSections(
   sub: Subscriber,
   data: ModuleData,
@@ -324,12 +429,20 @@ export function composeSections(
   const out: NotifySection[] = [];
   const pick = (module: ModuleKey, list: NotifyItem[], max: number) => {
     if (!sub[module]) return;
-    const items = list.filter((it) => !sent[module]?.has(it.key)).slice(0, max);
+    const items = (list || []).filter((it) => !sent[module]?.has(it.key)).slice(0, Math.max(0, max));
     if (items.length) out.push({ module, label: MODULE_LABEL[module], items });
   };
-  pick('topic', data.topic, limits.topic);
-  pick('game', data.game, limits.game);
-  pick('social', data.social, limits.social);
+  pick('topic', data.topic, limits.topic ?? DEFAULT_LIMITS.topic);
+  if (sub.game) {
+    const items = selectGameItems(
+      data.game,
+      sent.game ?? new Set<string>(),
+      limits.game ?? DEFAULT_LIMITS.game,
+      limits.game_per_stage ?? DEFAULT_LIMITS.game_per_stage
+    );
+    if (items.length) out.push({ module: 'game', label: MODULE_LABEL.game, items });
+  }
+  pick('social', data.social, limits.social ?? DEFAULT_LIMITS.social);
   return out;
 }
 
@@ -537,7 +650,7 @@ export async function runNotify(opts: RunNotifyOptions = {}): Promise<RunNotifyR
     if (!subs.length) throw new Error(`订阅名单里没有这个邮箱：${opts.to}`);
   }
 
-  const data = loadModuleData(opts.dataDir, cfg.limits.game_per_stage);
+  const data = loadModuleData(opts.dataDir);
   const subscribeUrl = cfg.base_token && cfg.table_id && cfg.base_url
     ? `${cfg.base_url}${cfg.base_token}?table=${cfg.table_id}`
     : '';
