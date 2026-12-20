@@ -13,7 +13,7 @@ import { computeHeat } from './cluster.ts';
 import { getDigest, listDigests } from './digest.ts';
 import { allSources } from './sources.ts';
 import { buildWeeklyArchive } from './archive.ts';
-import { db, exec, q } from './db.ts';
+import { db, exec, gameFirstCapturedFor, q } from './db.ts';
 import { displayScore, diversify } from './rank.ts';
 import { TOPIC_DAYS } from './topic-board.ts';
 import type { Radar } from './types.ts';
@@ -113,6 +113,7 @@ export interface RisingOut {
   score: number;
   playsFrom: number | null;
   playsTo: number | null;
+  first_captured_at?: string | null;
 }
 
 /**
@@ -191,7 +192,9 @@ export function risingForExport(limit = 12): RisingOut[] {
   const all: RisingOut[] = [...main, ...shortWindow].map((r) => ({ ...r, score: 0 }));
   const ages = ageOfAppids(all.map((r) => r.appid));
   const eligible = all.filter((r) => risingEligible(r, ages.get(r.appid) ?? null));
-  return rankRising(eligible, { limit });
+  const ranked = rankRising(eligible, { limit });
+  const captures = gameFirstCapturedFor(ranked.map((r) => ({ appid: r.appid })));
+  return ranked.map((r, i) => ({ ...r, first_captured_at: captures[i] ?? null }));
 }
 
 /** 当前三池 + watch 的 appid（给「每日快照名单」用；不写文件、不花钱）。 */
@@ -523,6 +526,17 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
         // 挑选用纯函数，图片在预取阶段抓好；导出只读缓存，不联网。
         fresh = pickFreshFromTopics({ names: takenNames, appids: takenAppids });
         enrichFreshFromCache(fresh);
+        // 游戏线的每一行都用游戏的可信首次采集（games.first_at），
+        // 不沿用选题事件的最早成员，也不能拿发布时间/更新时间/首次入池冒充。
+        const freshCaptures = gameFirstCapturedFor(
+          fresh.map((f) => ({
+            names: [f.game_key || f.games?.[0], ...(f.games ?? [])],
+            appid: f.appid,
+          }))
+        );
+        fresh.forEach((f, i) => {
+          f.first_captured_at = freshCaptures[i] ?? null;
+        });
         // 创意新游也要打「今日新增」：它以前在循环之后单独构建，从没进过 markNewPools，
         // 于是 fresh 池永远没有 is_new，顶部「今日新增 (N)」也漏算这一池。
         markNewPools(fresh);
@@ -592,6 +606,7 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
         total: e.total,
         source: e.source_name,
         published_at: e.published_at ?? null,
+        first_captured_at: e.first_captured_at ?? null,
         url: e.url,
         angle: e.angle ?? null,
         game: e.game_key ?? (e.games?.[0] ?? null),
@@ -610,6 +625,7 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
         pool: e.stage,
         score: Number(e.stage_score ?? 0),
         verdict: e.verdict ?? '',
+        first_captured_at: e.first_captured_at ?? null,
         url: e.url,
       }));
     write('weekly-picks.json', {

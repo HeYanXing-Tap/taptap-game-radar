@@ -8,7 +8,7 @@ import { buildGameFocus } from './export.ts';
 import { rising } from './snapshots.ts';
 import { getDigest, listDigests } from './digest.ts';
 import { allSources } from './sources.ts';
-import { q } from './db.ts';
+import { gameFirstCapturedFor, q } from './db.ts';
 import type { Radar } from './types.ts';
 
 const PUBLIC = join(APP_ROOT, 'public');
@@ -84,7 +84,11 @@ export function serve(): void {
       // 只读：焦点接口以前每请求都会重算并写 pool_seen，前端刷新一次就可能改变 is_new。
       // 现在导出时已经算好，接口只做查询。
       if (path === '/api/game-focus') return json(res, 200, buildGameFocus(4, undefined, { write: false }));
-      if (path === '/api/rising') return json(res, 200, rising({ days: 7, minReviews: 10, limit: 12 }));
+      if (path === '/api/rising') {
+        const rows = rising({ days: 7, minReviews: 10, limit: 12 });
+        const captures = gameFirstCapturedFor(rows.map((r) => ({ appid: r.appid })));
+        return json(res, 200, rows.map((r, i) => ({ ...r, first_captured_at: captures[i] ?? null })));
+      }
 
       if (path === '/api/digests') return json(res, 200, listDigests());
 

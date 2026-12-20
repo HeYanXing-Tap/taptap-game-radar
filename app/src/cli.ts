@@ -13,6 +13,7 @@ import { translatePending } from './translate.ts';
 import { activeTrackAppids, recordTodayFromCache, refreshReviews, rising } from './snapshots.ts';
 import { calibrate, formatCalibration, loadLabels } from './calibrate.ts';
 import { prescreenQueue } from './prescreen.ts';
+import { bridgeSocialLeads } from './social-lead.ts';
 import { buildDigest, replayDigests } from './digest.ts';
 import { runSocial } from './social.ts';
 import { runNotify } from './notify.ts';
@@ -270,6 +271,14 @@ async function main(): Promise<void> {
       step('聚簇');
       const cl = await cluster();
       step('预筛（标题粗排，便宜）');
+      // 社媒（B站/YouTube）里只有 social_items、主库 items 还没有的作品线索，先桥接进主库，
+      // 再照常走常规预筛 + 细评（不自动及格、不额外起模型）。幂等：按原链接只插一次。
+      let slead = { scanned: 0, inserted: 0, dupUrl: 0, dupTitle: 0, noEvidence: 0, tooOld: 0 };
+      try {
+        slead = bridgeSocialLeads({ days: 7 });
+      } catch (e) {
+        log(`社媒线索桥接失败，跳过：${(e as Error).message}`);
+      }
       // 轻量轮的窗口可以收窄：更早的条目早间全量已经筛过，这里只需要覆盖「今天新抓的」
       // 预筛窗口与细评窗口保持一致（topic 3 天、game 7 天）：窗口不一致时，
       // 预筛没筛到的条目会被细评放行（p.id NULL），既漏筛又烧钱。
@@ -312,7 +321,7 @@ async function main(): Promise<void> {
       }
       step('日报');
       const d = await buildDigest();
-      recordRun(light ? 'run-light' : 'run', started, { collect: c, discover: dc, bili: bc, cluster: cl, translate: tr, prescreen: { topic: pt, game: pg }, topic: t, game: g, topMerge: mt, snapshot: { rows: snap }, digest: { topicCount: d.topicCount, gameCount: d.gameCount }, llm: stats });
+      recordRun(light ? 'run-light' : 'run', started, { collect: c, discover: dc, bili: bc, cluster: cl, socialLead: slead, translate: tr, prescreen: { topic: pt, game: pg }, topic: t, game: g, topMerge: mt, snapshot: { rows: snap }, digest: { topicCount: d.topicCount, gameCount: d.gameCount }, llm: stats });
       log(`完成。选题 ${d.topicCount} 条，重点游戏 ${d.gameCount} 条。`);
       return;
     }

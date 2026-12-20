@@ -6,6 +6,7 @@ import { exec, log, nowIso, one, titleKey, urlKey } from './db.ts';
 import { dueSources, type SourceRow } from './sources.ts';
 import { gamePopular, searchHot } from './bili.ts';
 import { fetchHomePosts } from './xiaoheihe.ts';
+import { isBiliWorkLead } from './worklead.ts';
 import type { RawItem } from './types.ts';
 
 /** "7903979" / "3.1万" / 12.5 → 数字；拿不到就 null */
@@ -118,8 +119,9 @@ export async function fetchSource(
         publishedAt: v.publishedAt,
         lang: 'zh',
         heat: { plays: v.plays, comments: v.comments },
-        // 同 bili 源：UP 主的视频是选题素材，不是引进标的。
-        topicOnly: true,
+        // 同 bili 源：默认是选题素材；但自研新作 / 开发日志 / 试玩发布 / 商店页这类
+        // 明确的作品线索要能进游戏队列，不走一刀切。
+        topicOnly: !isBiliWorkLead(v.title),
       });
     }
     return { items: picked };
@@ -169,9 +171,9 @@ export async function fetchSource(
           publishedAt: v.publishedAt,
           lang: 'zh',
           heat: { plays: v.plays, comments: v.comments },
-          // B站 UP 主的视频是「选题素材」（UP 主挖到了什么），不是「引进标的」。
-          // 打上 topic_only，就不会混进重点游戏队列——那里要的是能打电话谈的作品。
-          topicOnly: true,
+          // B站 UP 主的视频默认是「选题素材」（UP 主挖到了什么），不是「引进标的」。
+          // 但自研新作 / 开发日志 / 试玩发布 / 商店页这类可信作品线索要放行进游戏队列。
+          topicOnly: !isBiliWorkLead(v.title),
         });
       }
     }
@@ -419,7 +421,8 @@ export async function collect(force = false, only?: string, ignoreInterval = fal
       if (r.error) {
         result.failed++;
         result.errors.push({ id: src.id, error: r.error });
-        exec('UPDATE sources SET last_fetch_at=?, fail_streak=fail_streak+1 WHERE id=?', startedAt, src.id);
+        // 抓取失败本轮没有产量，不能继续沿用上一次成功时的 yield_count。
+        exec('UPDATE sources SET last_fetch_at=?, fail_streak=fail_streak+1, yield_count=0 WHERE id=?', startedAt, src.id);
         log(`✗ ${src.name}: ${r.error}`);
         continue;
       }
@@ -446,7 +449,7 @@ export async function collect(force = false, only?: string, ignoreInterval = fal
       result.failed++;
       const msg = e instanceof Error ? e.message : String(e);
       result.errors.push({ id: src.id, error: msg });
-      exec('UPDATE sources SET last_fetch_at=?, fail_streak=fail_streak+1 WHERE id=?', startedAt, src.id);
+      exec('UPDATE sources SET last_fetch_at=?, fail_streak=fail_streak+1, yield_count=0 WHERE id=?', startedAt, src.id);
       log(`✗ ${src.name}: ${msg}`);
     }
   }

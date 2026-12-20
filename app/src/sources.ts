@@ -77,7 +77,7 @@ export function syncSources(): number {
     const placeholders = ids.map(() => '?').join(',');
     const stale = q<{ id: string; name: string }>(
       // steam_discover / bili_discover 是代码里写入的伪信源（不在配置文件里），不能按「配置里没有」停用
-      `SELECT id, name FROM sources WHERE enabled = 1 AND id NOT IN ('steam_discover','bili_discover','steam_watch') AND id NOT IN (${placeholders})`,
+      `SELECT id, name FROM sources WHERE enabled = 1 AND id NOT IN ('steam_discover','bili_discover','steam_watch','social_bili','social_youtube') AND id NOT IN (${placeholders})`,
       ...ids
     );
     for (const s of stale) {

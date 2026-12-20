@@ -36,20 +36,25 @@ function relTime(iso) {
 
 const DEFAULT_DAYS = { topic: 3, game: 14 };
 const DAY_TEXT = { 1: '近 24 小时', 3: '近 3 天', 7: '近 7 天', 14: '近 14 天' };
-// Tab 的默认顺序：重点游戏在前，选题在后。顺序可以在「Tab 顺序」里改，记在本机。
-const DEFAULT_TABS = ['game', 'topic', 'social', 'archive', 'sources'];
-const TAB_LABEL = { topic: '重点新闻', game: '重点游戏', social: '推特素材', archive: '存档', sources: '信源' };
+// Tab 的默认顺序：默认首页「今日重点」在前，原三线与存档/信源保留。顺序可以在「Tab 顺序」里改，记在本机。
+const DEFAULT_TABS = ['today', 'game', 'topic', 'social', 'archive', 'sources'];
+const TAB_LABEL = { today: '今日重点', topic: '重点新闻', game: '重点游戏', social: '推特素材', archive: '存档', sources: '信源' };
 function sanitizeTabs(list) {
   const seen = new Set();
   const out = [];
   for (const v of Array.isArray(list) ? list : []) {
     if (TAB_LABEL[v] && !seen.has(v)) { seen.add(v); out.push(v); }
   }
+  // 新首页是默认入口：旧版本存下来的 Tab 顺序里还没有 today 时放到最前，
+  // 已手动排过序的用户保持其顺序。
+  if (!seen.has('today')) { seen.add('today'); out.unshift('today'); }
   for (const v of DEFAULT_TABS) if (!seen.has(v)) out.push(v);
   return out;
 }
 const state = {
-  view: 'game', days: 3, all: false, cache: new Map(), static: false, mustknow: null,
+  view: 'today', days: 3, all: false, cache: new Map(), static: false, mustknow: null,
+  // 今日重点：静态行缓存、清单面板开关、当天渲染日期（跨天检查用）
+  todayRows: null, todayLoading: null, todayMine: false, todayDay: '',
   // 重点游戏的池子筛选（all / upcoming / launch / surge / fresh）
   pool: 'all',
   // 选题默认只放 15 条，展开才全量
@@ -79,15 +84,19 @@ function prefsSet(patch) {
 { // 启动时把上次的偏好装回来
   const p = prefsAll();
   // 默认排序从「综合推荐」改成「最新发布」：老机器上存着的旧默认值顺手迁一次
-  if (!localStorage.getItem('radar.sortv2')) {
+  let sortMigrated = '';
+  try { sortMigrated = localStorage.getItem('radar.sortv2') || ''; } catch {}
+  if (!sortMigrated) {
     if (p.sort === 'score') p.sort = 'new';
     try { localStorage.setItem('radar.sortv2', '1'); } catch {}
   }
   if (p.sort) state.sort = String(p.sort);
   state.compact = !!p.compact;
   state.tabOrder = sanitizeTabs(p.tabs);
-  state.view = state.tabOrder[0];
+  const hashView = String((typeof location !== 'undefined' && location.hash) || '').replace(/^#/, '');
+  state.view = TAB_LABEL[hashView] ? hashView : 'today';
   if (state.compact) document.body.classList.add('compact');
+  try { document.body.classList.toggle('view-today', state.view === 'today'); } catch {}
   // 静态 HTML 里的兜底顺序是「重点游戏 → 重点新闻」，但用户改过顺序时必须**首帧就按他的来**。
   // 原来要等 detectMode() 那个异步探测回来才重绘 Tab，于是先闪一下旧顺序再跳——
   // 看着像「点进去是新闻在前，过一下才变游戏在前」。这里同步画一次，异步回来再画一次（内容一样）。
@@ -203,13 +212,13 @@ function flagToggle(kind, id) {
   const f = flagsAll();
   const k = `${kind}:${id}`;
   if (f[k]) delete f[k]; else f[k] = 1;
-  localStorage.setItem(FLAG_KEY, JSON.stringify(f));
+  try { localStorage.setItem(FLAG_KEY, JSON.stringify(f)); } catch {}
   return !!f[k];
 }
 function flagsClear(kind) {
   const f = flagsAll();
   for (const k of Object.keys(f)) if (k.startsWith(`${kind}:`)) delete f[k];
-  localStorage.setItem(FLAG_KEY, JSON.stringify(f));
+  try { localStorage.setItem(FLAG_KEY, JSON.stringify(f)); } catch {}
 }
 
 /**
@@ -485,11 +494,13 @@ function refreshStarCount() {
   const n = starCount();
   const sn = $('#starn');
   if (sn) sn.textContent = String(n);
-  // 复制按钮只在真有收藏时出现，为 0 时完全不占位
+  // 今日重点有自己的「我的清单」，旧顶栏收藏入口只在原榜显示
+  const onToday = state.view === 'today';
   const t = $('#copyfav');
-  if (t) t.hidden = n === 0;
+  if (t) t.hidden = n === 0 || onToday;
   const so = $('#starOnly');
   if (so) {
+    so.hidden = onToday;
     so.classList.toggle('on', state.starOnly);
     so.setAttribute('aria-pressed', state.starOnly ? 'true' : 'false');
   }
@@ -697,7 +708,7 @@ function openDrawer(id, rank) {
 function closeDrawer() {
   $('#mask').classList.remove('on');
   const d = $('#drawer');
-  d.classList.remove('on', 'soc-mode');
+  d.classList.remove('on', 'soc-mode', 'today-mode');
   d.setAttribute('aria-hidden', 'true');
   d.setAttribute('role', 'dialog');
   d.setAttribute('aria-modal', 'true');
@@ -1418,6 +1429,922 @@ async function renderSources() {
     </div>`;
 }
 
+/* ------------------------------------------------------------------ 今日重点 */
+
+// 三条线沿用原来的数据行（重点游戏 / 重点新闻 / 推特素材），首页各取一条合格稿。
+const TODAY_LINES = [
+  ['game', '重点游戏'],
+  ['topic', '重点新闻'],
+  ['social', '推特素材'],
+];
+const TODAY_LINE_LABEL = Object.fromEntries(TODAY_LINES);
+const TODAY_TZ_OFFSET = 8 * 3600000;
+const TODAY_DAY_KEY = 'radar.today.v1';
+const TODAY_FAV_KEY = 'radar.today.fav.v1';
+const TODAY_READ_KEY = 'radar.today.read.v1';
+const TODAY_MEM = new Map();
+const TODAY_GROUPS = new Map();
+
+// localStorage 不可用（隐私模式 / 配额满 / 被禁用）时退回内存，页面功能不崩。
+function todayStorageGet(key) {
+  let raw = null;
+  try { raw = localStorage.getItem(key); } catch {}
+  if (raw == null && TODAY_MEM.has(key)) return TODAY_MEM.get(key);
+  return raw;
+}
+function todayStorageSet(key, val) {
+  const text = String(val);
+  try {
+    localStorage.setItem(key, text);
+    TODAY_MEM.delete(key);
+    return true;
+  } catch {
+    TODAY_MEM.set(key, text);
+    return false;
+  }
+}
+function todayJsonGet(key, fallback) {
+  const raw = todayStorageGet(key);
+  if (raw == null) return fallback;
+  try { return JSON.parse(raw); } catch { return fallback; }
+}
+function todayJsonSet(key, value) {
+  try { return todayStorageSet(key, JSON.stringify(value)); } catch { return false; }
+}
+
+function beijingDayKey(ts = Date.now()) {
+  const n = Number(ts);
+  const t = Number.isFinite(n) ? n : Date.now();
+  return new Date(t + TODAY_TZ_OFFSET).toISOString().slice(0, 10);
+}
+function beijingDayRange(ts = Date.now()) {
+  const key = beijingDayKey(ts);
+  const start = Date.parse(`${key}T00:00:00+08:00`);
+  return { key, start, end: start + 86400000 };
+}
+function todayFirstCapturedMs(row) {
+  if (!row || typeof row !== 'object') return null;
+  const raw = row.first_captured_at;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+function todayCapturedToday(row, now = Date.now()) {
+  const ms = todayFirstCapturedMs(row);
+  if (ms == null) return false;
+  const { start, end } = beijingDayRange(now);
+  return ms >= start && ms <= now && ms < end;
+}
+function todayTimeText(iso, withDate = false) {
+  if (typeof iso !== 'string' || !iso.trim()) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms + TODAY_TZ_OFFSET);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  if (!withDate) return `${hh}:${mm}`;
+  const y = d.getUTCFullYear();
+  const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const da = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${mo}-${da} ${hh}:${mm}`;
+}
+
+// 链接合并键：忽略协议、www、尾部斜杠、锚点与常见跟踪参数。
+// 不用 URL 全局对象，离线 VM / 旧浏览器也能跑。
+function todayNormalizeLink(u) {
+  const raw = typeof u === 'string' ? u.trim() : '';
+  if (!raw) return '';
+  const s = raw.replace(/#.*$/, '');
+  const m = /^(?:https?:)?\/\/([^/?#]+)([^?#]*)(\?[^#]*)?$/i.exec(s);
+  if (m) {
+    const host = m[1].toLowerCase().replace(/^www\./, '').replace(/:(?:80|443)$/, '');
+    const path = (m[2] || '').replace(/\/+$/, '') || '/';
+    const q = (m[3] || '').replace(/^\?/, '').split('&').filter(Boolean)
+      .map((pair) => {
+        const i = pair.indexOf('=');
+        return i >= 0 ? [pair.slice(0, i), pair.slice(i + 1)] : [pair, ''];
+      })
+      .filter(([k]) => !/^(utm_.*|fbclid|gclid|igshid|mc_cid|mc_eid|spm)$/i.test(k))
+      .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    return `${host}${path}${q.length ? `?${q.map(([k, v]) => (v ? `${k}=${v}` : k)).join('&')}` : ''}`;
+  }
+  if (s.startsWith('/')) return s.replace(/\/+$/, '') || '/';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return '';
+  return s.replace(/\/+$/, '').toLowerCase();
+}
+function todayRowId(line, row, fallback = 0) {
+  const raw = line === 'social'
+    ? (row && (row.key ?? row.item_id ?? row.url ?? row.title))
+    : (row && (row.item_id ?? row.key ?? row.url ?? row.title));
+  return `${line}:${raw != null && raw !== '' ? String(raw) : `idx-${fallback}`}`;
+}
+function todayRowLinks(row) {
+  const out = new Set();
+  if (!row || typeof row !== 'object') return out;
+  const add = (u) => {
+    const k = todayNormalizeLink(typeof u === 'string' ? u : u && typeof u === 'object' ? u.url : '');
+    if (k) out.add(k);
+  };
+  add(row.url);
+  add(row.link);
+  add(row.original_url);
+  for (const arr of [row.alt_urls, row.altUrls, row.links, row.original_urls, row.also_urls, row.alsoUrls]) {
+    if (Array.isArray(arr)) for (const a of arr) add(a);
+  }
+  return out;
+}
+function todayRowEvents(row) {
+  const out = new Set();
+  if (!row || typeof row !== 'object') return out;
+  for (const k of ['event_id', 'eventId', 'event', 'event_key', 'eventKey']) {
+    const v = row[k];
+    if (v === undefined || v === null || v === '') continue;
+    if (typeof v !== 'string' && typeof v !== 'number') continue;
+    const key = k === 'eventId' ? 'event_id' : k === 'eventKey' ? 'event_key' : k;
+    out.add(`${key}:${String(v).trim().toLowerCase()}`);
+  }
+  return out;
+}
+
+function todayRowsOf(line, data) {
+  if (!data || typeof data !== 'object') return [];
+  const take = (arr) => (Array.isArray(arr) ? arr : []);
+  if (line === 'game' && !Array.isArray(data)) {
+    const out = [];
+    const seen = new Set();
+    const add = (list) => {
+      for (const row of take(list)) {
+        if (!row || typeof row !== 'object') continue;
+        const id = todayRowId('game', row, out.length);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push(row);
+      }
+    };
+    // 与重点游戏页的展示顺序一致：创意新游在前，再抢跑 / 首发 / 黑马
+    add(data.fresh);
+    add(data.entries);
+    return out;
+  }
+  return take(Array.isArray(data) ? data : data.entries).filter((r) => r && typeof r === 'object');
+}
+
+function todayDayState(now = Date.now()) {
+  const date = beijingDayKey(now);
+  const raw = todayJsonGet(TODAY_DAY_KEY, null);
+  let st = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  let fresh = !st || st.date !== date;
+  if (fresh) st = { date, read: [], skipped: [], undo: [] };
+  if (!Array.isArray(st.read)) st.read = [];
+  if (!Array.isArray(st.skipped)) st.skipped = [];
+  if (!Array.isArray(st.undo)) st.undo = [];
+  st.read = st.read.filter((x) => typeof x === 'string');
+  st.skipped = st.skipped.filter((x) => typeof x === 'string');
+  if (fresh) todayJsonSet(TODAY_DAY_KEY, st);
+  return st;
+}
+
+function todaySelectCandidates(rowsByLine, dayState, now = Date.now()) {
+  const read = new Set((dayState && dayState.read) || []);
+  const skipped = new Set((dayState && dayState.skipped) || []);
+  const picked = [];
+  for (const [line] of TODAY_LINES) {
+    const rows = Array.isArray(rowsByLine && rowsByLine[line]) ? rowsByLine[line] : [];
+    let pick = null;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || typeof row !== 'object') continue;
+      if (row.pass === false) continue;
+      if (!todayCapturedToday(row, now)) continue;
+      const id = todayRowId(line, row, i);
+      if (read.has(id) || skipped.has(id)) continue;
+      pick = {
+        line,
+        lineLabel: TODAY_LINE_LABEL[line] || line,
+        id,
+        row,
+        links: todayRowLinks(row),
+        events: todayRowEvents(row),
+      };
+      break;
+    }
+    if (pick) picked.push(pick);
+  }
+  return picked;
+}
+function todayGroupPicks(picks) {
+  const groups = [];
+  for (const p of picks) {
+    let g = null;
+    for (const x of groups) {
+      if ([...p.links].some((k) => x.linkKeys.includes(k)) || [...p.events].some((k) => x.eventKeys.includes(k))) {
+        g = x;
+        break;
+      }
+    }
+    if (!g) {
+      g = { id: '', lines: [], origins: [], linkKeys: [], eventKeys: [] };
+      groups.push(g);
+    }
+    g.origins.push(p);
+    if (!g.lines.includes(p.line)) g.lines.push(p.line);
+    for (const k of p.links) if (!g.linkKeys.includes(k)) g.linkKeys.push(k);
+    for (const k of p.events) if (!g.eventKeys.includes(k)) g.eventKeys.push(k);
+  }
+  for (const g of groups) g.id = g.origins.map((o) => o.id).join('|');
+  return groups;
+}
+function todayPicksFor(rowsByLine, dayState, now = Date.now()) {
+  return todayGroupPicks(todaySelectCandidates(rowsByLine, dayState, now));
+}
+
+const TODAY_KANA_RE = /[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]/;
+const TODAY_HAN_RE = /[\u3400-\u9fff]/;
+function todayText(v) {
+  return typeof v === 'string' || typeof v === 'number'
+    ? String(v).replace(/\s+/g, ' ').trim()
+    : '';
+}
+function todayIsChinese(v) {
+  const t = todayText(v);
+  return !!t && TODAY_HAN_RE.test(t) && !TODAY_KANA_RE.test(t);
+}
+function todayHookTitle(v) {
+  return todayText(v).replace(/^可以考虑这样写\s*[：:]\s*/, '').replace(/[。；;]+$/g, '').trim();
+}
+function todayTitleOf(line, row) {
+  if (!row || typeof row !== 'object') return '';
+  if (line === 'game') {
+    const names = [];
+    const push = (v) => {
+      const s = todayText(v);
+      if (s && !names.includes(s)) names.push(s);
+    };
+    for (const key of ['name_cn', 'game_name_cn', 'cn_name', 'game_key']) push(row[key]);
+    if (Array.isArray(row.games)) for (const g of row.games) push(g);
+    const rawName = names[0] || '';
+    const strip = (s) => {
+      const m = /^《(.+)》$/.exec(s);
+      return m ? m[1].trim() : s;
+    };
+    const zhName = names.find(todayIsChinese);
+    if (zhName) return strip(zhName);
+    const article = [row.title_zh, row.title].map(todayText).find(todayIsChinese);
+    if (article) return strip(article);
+    const hook = [row.angle, cleanVerdict(row.verdict), row.pool_why, row.summary]
+      .map((v, i) => (i === 0 ? todayHookTitle(v) : todayText(v)))
+      .find(todayIsChinese);
+    if (hook) return todayHookTitle(hook);
+    return todayText([row.title_zh, row.title].find(Boolean)) || rawName;
+  }
+  if (line === 'social') {
+    const candidates = [row.cn_hook, row.title_zh, row.title, row.why, row.media_tip]
+      .map(todayText).filter(Boolean);
+    return candidates.find(todayIsChinese) || candidates[0] || '';
+  }
+  const candidates = [row.title_zh, row.title].map(todayText).filter(Boolean);
+  return candidates.find(todayIsChinese) || candidates[0] || '';
+}
+function todaySourceOf(line, row) {
+  if (!row || typeof row !== 'object') return '';
+  const source = row.source_name || row.sourceName || row.source || row.author;
+  if (source) return String(source).trim();
+  if (line === 'social') {
+    if (row.platform === 'youtube') return 'YouTube';
+    if (row.platform === 'bilibili') return 'B站';
+    return '图文';
+  }
+  return '';
+}
+function todayScoreOf(line, row) {
+  if (!row || typeof row !== 'object') return null;
+  const n = line === 'game' && row.stage_score != null ? row.stage_score : row.total;
+  const num = Number(n);
+  return Number.isFinite(num) ? Math.round(num) : null;
+}
+function todayImageOf(line, row) {
+  if (!row || typeof row !== 'object') return '';
+  if (line === 'game') return cardImage(row) || '';
+  if (line === 'social') {
+    const g = socImgOf(row);
+    return g[0] || '';
+  }
+  return '';
+}
+function todayExtraLinks(row) {
+  const out = [];
+  const seen = new Set();
+  if (!row || typeof row !== 'object') return out;
+  const primary = todayNormalizeLink(row.url);
+  const add = (u) => {
+    const raw = typeof u === 'string' ? u : u && typeof u === 'object' ? u.url : '';
+    const s = String(raw || '').trim();
+    const k = todayNormalizeLink(s);
+    if (!s || !k || k === primary || seen.has(k)) return;
+    seen.add(k);
+    out.push(s);
+  };
+  add(row.url_alt);
+  add(row.also_url);
+  for (const arr of [row.alt_urls, row.altUrls, row.links, row.original_urls, row.also_urls, row.alsoUrls]) {
+    if (Array.isArray(arr)) for (const a of arr) add(a);
+  }
+  return out;
+}
+
+function todayFavs() {
+  const v = todayJsonGet(TODAY_FAV_KEY, {});
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+}
+function todaySaveFavs(map) {
+  return todayJsonSet(TODAY_FAV_KEY, map);
+}
+function todayReadLog() {
+  const v = todayJsonGet(TODAY_READ_KEY, {});
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+}
+function todaySaveReadLog(map) {
+  return todayJsonSet(TODAY_READ_KEY, map);
+}
+function todaySnapshot(group) {
+  const origins = (group.origins || []).map((o) => ({ line: o.line, id: o.id, row: o.row }));
+  let saved = null;
+  try { saved = JSON.parse(JSON.stringify(origins)); } catch { saved = origins; }
+  return {
+    id: group.id,
+    lines: Array.isArray(group.lines) ? group.lines.slice() : [],
+    savedAt: new Date().toISOString(),
+    origins: saved,
+  };
+}
+function todaySnapshotGroup(snap) {
+  if (!snap || typeof snap !== 'object' || !Array.isArray(snap.origins) || !snap.origins.length) return null;
+  const origins = [];
+  for (const o of snap.origins) {
+    if (!o || !o.row || typeof o.row !== 'object') continue;
+    const line = TODAY_LINE_LABEL[o.line] ? o.line : 'topic';
+    const row = o.row;
+    origins.push({
+      line,
+      lineLabel: TODAY_LINE_LABEL[line],
+      id: String(o.id || todayRowId(line, row)),
+      row,
+      links: todayRowLinks(row),
+      events: todayRowEvents(row),
+    });
+  }
+  if (!origins.length) return null;
+  const lines = Array.isArray(snap.lines) && snap.lines.length
+    ? snap.lines.filter((l) => TODAY_LINE_LABEL[l])
+    : origins.map((o) => o.line);
+  return {
+    id: String(snap.id || origins.map((o) => o.id).join('|')),
+    lines: [...new Set(lines)],
+    origins,
+    snapshot: true,
+  };
+}
+function todayMineEntries() {
+  const favs = todayFavs();
+  const reads = todayReadLog();
+  const out = [];
+  for (const [id, snap] of Object.entries(favs)) {
+    const group = todaySnapshotGroup(snap);
+    if (!group) continue;
+    out.push({ key: `mine:fav:${id}`, id, kind: 'fav', label: '收藏', group, savedAt: String((snap && snap.savedAt) || '') });
+  }
+  for (const [id, snap] of Object.entries(reads)) {
+    if (favs[id]) continue;
+    const group = todaySnapshotGroup(snap);
+    if (!group) continue;
+    out.push({ key: `mine:read:${id}`, id, kind: 'read', label: '已读', group, savedAt: String((snap && snap.savedAt) || '') });
+  }
+  out.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  return out;
+}
+function todayFindGroup(id) {
+  const key = String(id == null ? '' : id);
+  if (!key) return null;
+  if (TODAY_GROUPS.has(key)) return TODAY_GROUPS.get(key);
+  if (key.startsWith('mine:fav:') || key.startsWith('mine:read:')) {
+    const fav = key.startsWith('mine:fav:');
+    const gid = key.slice(fav ? 'mine:fav:'.length : 'mine:read:'.length);
+    const map = fav ? todayFavs() : todayReadLog();
+    return todaySnapshotGroup(map[gid]);
+  }
+  const favs = todayFavs();
+  if (favs[key]) return todaySnapshotGroup(favs[key]);
+  const reads = todayReadLog();
+  if (reads[key]) return todaySnapshotGroup(reads[key]);
+  return null;
+}
+function todayPushUndo(day, entry) {
+  if (!Array.isArray(day.undo)) day.undo = [];
+  day.undo.push({ ...entry, at: new Date().toISOString() });
+  if (day.undo.length > 20) day.undo.splice(0, day.undo.length - 20);
+}
+function todayUndoAction(now = Date.now()) {
+  const day = todayDayState(now);
+  const entry = day.undo.pop();
+  if (!entry) return false;
+  if (entry.type === 'fav') {
+    const favs = todayFavs();
+    if (entry.op === 'add') delete favs[entry.id];
+    else if (entry.snapshot) favs[entry.id] = entry.snapshot;
+    todaySaveFavs(favs);
+  } else if (entry.type === 'read') {
+    const ids = Array.isArray(entry.ids) ? entry.ids : [];
+    day.read = day.read.filter((id) => !ids.includes(id));
+    const readLog = todayReadLog();
+    if (entry.prev) readLog[entry.id] = entry.prev;
+    else delete readLog[entry.id];
+    todaySaveReadLog(readLog);
+  } else if (entry.type === 'skip') {
+    const ids = Array.isArray(entry.ids) ? entry.ids : [];
+    day.skipped = day.skipped.filter((id) => !ids.includes(id));
+  } else if (entry.type === 'unread') {
+    const readLog = todayReadLog();
+    if (entry.snapshot) readLog[entry.id] = entry.snapshot;
+    todaySaveReadLog(readLog);
+    for (const id of entry.ids || []) if (!day.read.includes(id)) day.read.push(id);
+  }
+  todayJsonSet(TODAY_DAY_KEY, day);
+  toast('已撤销');
+  return true;
+}
+function todayApplyAction(act, groupId, opts = {}) {
+  const now = opts.now != null ? opts.now : Date.now();
+  if (act === 'undo') return todayUndoAction(now);
+  const day = todayDayState(now);
+  const group = opts.group || todayFindGroup(groupId);
+  if (!group) return false;
+  const ids = group.origins.map((o) => o.id).filter(Boolean);
+  if (act === 'fav') {
+    const favs = todayFavs();
+    if (favs[group.id]) {
+      const snap = favs[group.id];
+      delete favs[group.id];
+      todaySaveFavs(favs);
+      todayPushUndo(day, { type: 'fav', op: 'remove', id: group.id, snapshot: snap });
+      toast('已取消收藏 · 可撤销');
+    } else {
+      favs[group.id] = todaySnapshot(group);
+      todaySaveFavs(favs);
+      todayPushUndo(day, { type: 'fav', op: 'add', id: group.id });
+      toast('已收藏 · 可撤销');
+    }
+    todayJsonSet(TODAY_DAY_KEY, day);
+    return true;
+  }
+  if (act === 'unfav') {
+    const favs = todayFavs();
+    if (!favs[group.id]) return false;
+    const snap = favs[group.id];
+    delete favs[group.id];
+    todaySaveFavs(favs);
+    todayPushUndo(day, { type: 'fav', op: 'remove', id: group.id, snapshot: snap });
+    todayJsonSet(TODAY_DAY_KEY, day);
+    toast('已移除 · 可撤销');
+    return true;
+  }
+  if (act === 'unread') {
+    const readLog = todayReadLog();
+    if (!readLog[group.id]) return false;
+    const snap = readLog[group.id];
+    delete readLog[group.id];
+    todaySaveReadLog(readLog);
+    const hadIds = day.read.filter((id) => ids.includes(id));
+    day.read = day.read.filter((id) => !ids.includes(id));
+    todayPushUndo(day, { type: 'unread', id: group.id, ids: hadIds, snapshot: snap });
+    todayJsonSet(TODAY_DAY_KEY, day);
+    toast('已移除 · 可撤销');
+    return true;
+  }
+  if (act === 'read') {
+    const readLog = todayReadLog();
+    const prev = readLog[group.id] || null;
+    readLog[group.id] = todaySnapshot(group);
+    todaySaveReadLog(readLog);
+    for (const id of ids) if (!day.read.includes(id)) day.read.push(id);
+    todayPushUndo(day, { type: 'read', id: group.id, ids: ids.slice(), prev });
+    todayJsonSet(TODAY_DAY_KEY, day);
+    toast('已读 · 可撤销');
+    return true;
+  }
+  if (act === 'skip') {
+    for (const id of ids) if (!day.skipped.includes(id)) day.skipped.push(id);
+    todayPushUndo(day, { type: 'skip', id: group.id, ids: ids.slice() });
+    todayJsonSet(TODAY_DAY_KEY, day);
+    toast('已跳过 · 可撤销');
+    return true;
+  }
+  return false;
+}
+
+function todayLineBadge(line) {
+  return `<span class="today-line ${esc(line)}">${esc(TODAY_LINE_LABEL[line] || line)}</span>`;
+}
+function todayEvidenceHtml(origin, index, opts = {}) {
+  const line = origin.line;
+  const row = origin.row || {};
+  const title = todayTitleOf(line, row) || todaySourceOf(line, row) || '原文';
+  const url = safeUrl(row.url || '');
+  const source = todaySourceOf(line, row);
+  const cap = todayFirstCapturedMs(row) != null ? String(row.first_captured_at).trim() : '';
+  const capText = cap ? todayTimeText(cap, true) : '';
+  const score = todayScoreOf(line, row);
+  const img = todayImageOf(line, row);
+  const pool = line === 'game' ? (POOL_LABEL[row.stage] || (row.stage === 'fresh' ? '创意新游' : '')) : '';
+  const fields = [];
+  const addField = (label, value) => {
+    if (value == null) return;
+    const text = String(value).trim();
+    if (text) fields.push(`<div class="today-ev-field"><span class="today-ev-k">${esc(label)}</span><span class="today-ev-v">${esc(text)}</span></div>`);
+  };
+  if (line === 'topic') {
+    addField('结论', cleanVerdict(row.verdict));
+    addField('角度', row.angle);
+    addField('摘要', row.summary);
+    addField('风险', row.against);
+  } else if (line === 'game') {
+    const rawName = todayText(row.game_key || (Array.isArray(row.games) && row.games[0]) || '');
+    addField('结论', cleanVerdict(row.verdict));
+    if (rawName && rawName !== title) addField('原名', rawName);
+    addField('入池理由', row.pool_why);
+    addField('缺失项', row.angle);
+    addField('摘要', row.summary);
+    addField('状态', row.stage_label);
+  } else {
+    addField('卖点', row.why);
+    addField('原标题', row.title);
+    addField('文案', row.tweet_hook);
+    addField('剪辑 / 配图', row.media_tip);
+    addField('评论区', row.reply_note);
+    addField('平台', row.platform);
+  }
+  const facts = String(row.facts || '').split('｜').map((x) => x.trim()).filter(Boolean);
+  const axes = Array.isArray(row.axes) && row.axes.length
+    ? row.axes.map((a) => `${AXIS_LABEL[a.key] || a.key} ${a.score}`).join(' · ')
+    : '';
+  if (axes) addField('五轴', axes);
+  const links = [];
+  if (url) links.push({ url, label: '打开原文' });
+  for (const extra of todayExtraLinks(row)) {
+    const safe = safeUrl(extra);
+    if (safe && !links.some((l) => l.url === safe)) links.push({ url: safe, label: '另一原文' });
+  }
+  const titleHtml = url
+    ? `<a class="today-ev-title" href="${esc(url)}" target="_blank" rel="noopener">${esc(title)}</a>`
+    : `<span class="today-ev-title">${esc(title)}</span>`;
+  return `<section class="today-ev" data-today-line="${esc(line)}" data-captured="${esc(cap)}" data-origin-id="${esc(origin.id || '')}">
+    <div class="today-ev-head">
+      <div class="today-lines">${todayLineBadge(line)}<span class="today-ev-n">证据 ${index + 1}</span></div>
+      ${source ? `<span class="today-ev-src">${esc(source)}</span>` : ''}
+    </div>
+    ${opts.hideTitle ? '' : titleHtml}
+    ${img ? `<img class="today-ev-img" src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ''}
+    ${fields.length ? `<div class="today-ev-fields">${fields.join('')}</div>` : ''}
+    ${facts.length ? `<ul class="today-ev-facts">${facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+    <div class="today-ev-meta">
+      ${capText ? `<span class="today-cap" title="${esc(cap)}">首次采集 ${esc(capText)}（北京时间）</span>` : ''}
+      ${pool ? `<span class="today-pool">${esc(pool)}</span>` : ''}
+      ${score != null ? `<span class="today-pts">${esc(String(score))} 分</span>` : ''}
+    </div>
+    ${links.length ? `<div class="today-ev-links">${links.map((l) => `<a class="today-ev-link" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>` : ''}
+  </section>`;
+}
+function todayDrawerHtml(group) {
+  const primary = group.origins[0];
+  const title = todayTitleOf(primary.line, primary.row) || '原文';
+  const cap = todayFirstCapturedMs(primary.row) != null ? String(primary.row.first_captured_at).trim() : '';
+  const capText = cap ? todayTimeText(cap, true) : '';
+  return `<div class="today-dw">
+    <div class="today-dw-in">
+      <div class="today-dw-tags">
+        <div class="today-lines">${group.lines.map(todayLineBadge).join('')}</div>
+        <span class="today-dw-count">${group.origins.length} 篇原文</span>
+      </div>
+      <h2 class="today-dw-title">${esc(title)}</h2>
+      ${capText ? `<div class="today-dw-meta">首次采集 ${esc(capText)}（北京时间）</div>` : ''}
+      <div class="today-dw-evidence">
+        ${group.origins.map((o, i) => todayEvidenceHtml(o, i, {
+          hideTitle: (todayTitleOf(o.line, o.row) || todaySourceOf(o.line, o.row) || '原文') === title,
+        })).join('')}
+      </div>
+    </div>
+  </div>`;
+}
+function openTodayDetail(id) {
+  const group = todayFindGroup(id);
+  if (!group) return;
+  if (!TODAY_GROUPS.has(group.id)) TODAY_GROUPS.set(group.id, group);
+  const starred = !!todayFavs()[group.id];
+  $('#dscroll').innerHTML = todayDrawerHtml(group);
+  $('#dfoot').innerHTML = `<button class="dbtn" type="button" data-today-act="fav" data-group="${esc(group.id)}">${starred ? '取消收藏' : '收藏'}</button><button class="dbtn" type="button" data-today-act="read" data-group="${esc(group.id)}">标记已读</button><button class="dbtn" type="button" data-today-act="skip" data-group="${esc(group.id)}">跳过</button>`;
+  const d = $('#drawer');
+  d.classList.remove('soc-mode');
+  d.classList.add('today-mode');
+  showDrawer();
+}
+function todayCardHtml(group, ctx = {}) {
+  const primary = group.origins[0];
+  const row = primary.row || {};
+  const title = todayTitleOf(primary.line, row) || '原文';
+  const favs = ctx.favs || todayFavs();
+  const starred = !!favs[group.id];
+  const sources = [...new Set(group.origins.map((o) => todaySourceOf(o.line, o.row)).filter(Boolean))];
+  const capRaw = todayFirstCapturedMs(row) != null ? String(row.first_captured_at).trim() : '';
+  const cap = capRaw ? todayTimeText(capRaw, false) : '';
+  const score = todayScoreOf(primary.line, row);
+  const pool = primary.line === 'game' ? (POOL_LABEL[row.stage] || (row.stage === 'fresh' ? '创意新游' : '')) : '';
+  const meta = [];
+  if (sources.length) meta.push(`<span class="today-src">${esc(sources.slice(0, 3).join(' / '))}</span>`);
+  if (cap) meta.push(`<span class="today-cap">${esc(cap)} 采集</span>`);
+  if (pool) meta.push(`<span class="today-pool">${esc(pool)}</span>`);
+  if (score != null) meta.push(`<span class="today-pts">${esc(String(score))} 分</span>`);
+  if (group.origins.length > 1) meta.push(`<span class="today-origins-n">${group.origins.length} 篇原文</span>`);
+  const img = todayImageOf(primary.line, row);
+  const thumb = img
+    ? `<div class="today-thumb"><img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.remove()" /></div>`
+    : '';
+  const ids = group.origins.map((o) => o.id).join(' | ');
+  const seenOriginTitles = new Set([title]);
+  const extraOrigins = group.origins.slice(1).filter((o) => {
+    const t = todayTitleOf(o.line, o.row) || todaySourceOf(o.line, o.row) || '原文';
+    if (seenOriginTitles.has(t)) return false;
+    seenOriginTitles.add(t);
+    return true;
+  }).map((o) => {
+    const label = `${TODAY_LINE_LABEL[o.line] || o.line} · ${todayTitleOf(o.line, o.row) || todaySourceOf(o.line, o.row) || '原文'}`;
+    const u = safeUrl(o.row && o.row.url);
+    return u
+      ? `<a class="today-origin" href="${esc(u)}" target="_blank" rel="noopener">${esc(label)}</a>`
+      : `<span class="today-origin">${esc(label)}</span>`;
+  }).join('');
+  return `<article class="today-card" tabindex="0" role="button" data-today-open="${esc(group.id)}" data-today-lines="${esc(group.lines.join(' '))}" data-today-ids="${esc(ids)}" data-captured="${esc(capRaw)}" aria-label="查看证据：${esc(title)}">
+    <div class="today-card-top">
+      <div class="today-lines">${group.lines.map(todayLineBadge).join('')}</div>
+    </div>
+    <div class="today-card-body">
+      <div class="today-card-text">
+        <h2 class="today-card-title">${esc(title)}</h2>
+      </div>
+      ${thumb}
+    </div>
+    ${extraOrigins ? `<div class="today-origins">${extraOrigins}</div>` : ''}
+    <div class="today-card-foot">
+      ${meta.length ? `<div class="today-card-meta">${meta.join('')}</div>` : ''}
+      <div class="today-acts">
+        <button class="today-act fav${starred ? ' on' : ''}" type="button" data-today-act="fav" data-group="${esc(group.id)}" aria-pressed="${starred ? 'true' : 'false'}" title="${starred ? '取消收藏' : '收藏'}">${starred ? '★ 已收藏' : '☆ 收藏'}</button>
+        <button class="today-act" type="button" data-today-act="read" data-group="${esc(group.id)}" title="标为已读">✓ 已读</button>
+        <button class="today-act" type="button" data-today-act="skip" data-group="${esc(group.id)}" title="跳过这条">跳过</button>
+      </div>
+    </div>
+  </article>`;
+}
+function todayBlankHtml(line) {
+  return `<div class="today-blank" data-today-line="${esc(line)}" aria-label="${esc(TODAY_LINE_LABEL[line] || line)}">${todayLineBadge(line)}</div>`;
+}
+function todaySlotsHtml(groups, ctx = {}) {
+  const byLine = new Map();
+  for (const g of groups) for (const line of g.lines) byLine.set(line, g);
+  const done = new Set();
+  const out = [];
+  for (const [line] of TODAY_LINES) {
+    const g = byLine.get(line);
+    if (g) {
+      if (done.has(g.id)) continue;
+      done.add(g.id);
+      out.push(todayCardHtml(g, ctx));
+    } else {
+      out.push(todayBlankHtml(line));
+    }
+  }
+  return out.join('');
+}
+function todayMineHtml(entries) {
+  const rows = entries.map((e) => {
+    const g = e.group;
+    const primary = g.origins[0];
+    const title = todayTitleOf(primary.line, primary.row) || '原文';
+    const source = todaySourceOf(primary.line, primary.row);
+    const saved = e.savedAt ? todayTimeText(e.savedAt, true) : '';
+    return `<article class="today-mine-row" tabindex="0" role="button" data-today-open="${esc(e.key)}" aria-label="查看证据：${esc(title)}">
+      <div class="today-mine-main">
+        <div class="today-lines">${g.lines.map(todayLineBadge).join('')}<span class="today-mine-kind">${esc(e.label)}</span></div>
+        <h3>${esc(title)}</h3>
+        <div class="today-mine-meta">${source ? `<span>${esc(source)}</span>` : ''}${saved ? `<span>${esc(saved)}</span>` : ''}${g.origins.length > 1 ? `<span>${g.origins.length} 篇原文</span>` : ''}</div>
+      </div>
+      <button class="today-act" type="button" data-today-act="${e.kind === 'fav' ? 'unfav' : 'unread'}" data-id="${esc(e.id)}" title="从我的清单移除">移除</button>
+    </article>`;
+  }).join('');
+  return `<section class="today-mine" id="todayMine" aria-label="我的清单">
+    <div class="today-mine-head"><b>我的清单</b><span>${entries.length}</span></div>
+    ${rows || '<div class="today-mine-empty" aria-hidden="true"></div>'}
+  </section>`;
+}
+function todayPageHtml(groups, day, mineEntries, ctx = {}) {
+  const favs = ctx.favs || todayFavs();
+  const undo = Array.isArray(day && day.undo) ? day.undo : [];
+  const last = undo.length ? undo[undo.length - 1] : null;
+  const undoLabel = last
+    ? ({ fav: last.op === 'add' ? '已收藏' : '已取消收藏', read: '已读', skip: '已跳过', unread: '已移除' }[last.type] || '')
+    : '';
+  return `<div class="today-page">
+    <div class="today-head">
+      <h1 class="today-title">今日重点</h1>
+      <div class="today-head-actions">
+        ${undo.length ? `<button class="today-undo" type="button" data-today-act="undo" title="${esc(undoLabel ? `撤销：${undoLabel}` : '撤销上一步')}">撤销</button>` : ''}
+        <button class="today-mine-btn${state.todayMine ? ' on' : ''}" type="button" data-today-act="mine" aria-expanded="${state.todayMine ? 'true' : 'false'}">我的清单<span class="today-mine-n">${mineEntries.length}</span></button>
+      </div>
+    </div>
+    ${state.todayMine ? todayMineHtml(mineEntries) : ''}
+    <div class="today-grid" data-today-day="${esc((day && day.date) || '')}" data-today-count="${groups.length}">
+      ${todaySlotsHtml(groups, { ...ctx, favs })}
+    </div>
+  </div>`;
+}
+
+async function todayFetchRows(line, paths, now = Date.now()) {
+  let firstRows = null;
+  let lastErr = null;
+  for (const path of paths) {
+    try {
+      const d = await apiCached(path);
+      const valid = d && typeof d === 'object' && (Array.isArray(d) || Array.isArray(d.entries) || Array.isArray(d.fresh));
+      if (!valid) continue;
+      const rows = todayRowsOf(line, d);
+      if (!rows.length) continue;
+      if (!firstRows) firstRows = rows;
+      if (rows.some((r) => r && r.pass !== false && todayCapturedToday(r, now))) return rows;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (firstRows) return firstRows;
+  if (lastErr) throw lastErr;
+  return [];
+}
+let todayLoadGen = 0;
+function resetTodayCache() {
+  todayLoadGen += 1;
+  state.todayRows = null;
+  state.todayLoading = null;
+  state.todayDay = '';
+  TODAY_GROUPS.clear();
+  try { apiMemo.clear(); } catch {}
+  state.cache.clear();
+}
+async function loadTodayRows() {
+  const todayKey = beijingDayKey(Date.now());
+  if (state.todayRows && state.todayDay && state.todayDay !== todayKey) resetTodayCache();
+  if (state.todayRows) return state.todayRows;
+  if (state.todayLoading) return state.todayLoading;
+  const gen = todayLoadGen;
+  const loadOne = async (line) => {
+    try {
+      if (line === 'social') {
+        return await todayFetchRows('social', [DATA('social-48'), DATA('social-24'), DATA('social-72')]);
+      }
+      if (line === 'game') {
+        if (state.static) return await todayFetchRows('game', [DATA('game-14')]);
+        try {
+          return todayRowsOf('game', await getBoard('game', 14, false));
+        } catch (e) {
+          return await todayFetchRows('game', [DATA('game-14')]);
+        }
+      }
+      if (state.static) {
+        return await todayFetchRows('topic', [DATA('topic-3'), DATA('topic-1'), DATA('topic-7'), DATA('topic-14')]);
+      }
+      try {
+        return todayRowsOf('topic', await getBoard('topic', 3, false));
+      } catch (e) {
+        return await todayFetchRows('topic', [DATA('topic-3'), DATA('topic-1'), DATA('topic-7'), DATA('topic-14')]);
+      }
+    } catch (e) {
+      console.error(`[radar] 今日重点加载失败（${line}）`, e);
+      return [];
+    }
+  };
+  const p = (async () => {
+    const [game, topic, social] = await Promise.all([loadOne('game'), loadOne('topic'), loadOne('social')]);
+    return { game, topic, social };
+  })();
+  const loading = p.then((rows) => {
+    if (gen === todayLoadGen) {
+      state.todayRows = rows;
+      state.todayLoading = null;
+    }
+    return rows;
+  }).catch((e) => {
+    if (gen === todayLoadGen) state.todayLoading = null;
+    throw e;
+  });
+  state.todayLoading = loading;
+  return loading;
+}
+let todayRenderSeq = 0;
+let todayRolloverTimer = 0;
+function scheduleTodayRollover() {
+  if (typeof setTimeout !== 'function') return;
+  try { if (typeof clearTimeout === 'function') clearTimeout(todayRolloverTimer); } catch {}
+  const now = Date.now();
+  const { end } = beijingDayRange(now);
+  const delay = Math.max(1000, end - now + 50);
+  if (!Number.isFinite(delay) || delay > 2147483647) return;
+  try {
+    todayRolloverTimer = setTimeout(() => {
+      const now = Date.now();
+      if (beijingDayKey(now) !== state.todayDay) resetTodayCache();
+      if (state.view === 'today') renderToday();
+      scheduleTodayRollover();
+    }, delay);
+    if (todayRolloverTimer && typeof todayRolloverTimer.unref === 'function') todayRolloverTimer.unref();
+  } catch {}
+}
+async function renderToday() {
+  const root = $('#view-today');
+  if (!root) return;
+  if (state.todayDay && beijingDayKey(Date.now()) !== state.todayDay) resetTodayCache();
+  const seq = ++todayRenderSeq;
+  if (!state.todayRows) {
+    root.innerHTML = `<div class="today-page"><div class="today-head"><h1 class="today-title">今日重点</h1></div><div class="empty">载入中…</div></div>`;
+  }
+  let rows;
+  try {
+    rows = await loadTodayRows();
+  } catch (e) {
+    if (seq !== todayRenderSeq) return;
+    rows = { game: [], topic: [], social: [] };
+  }
+  if (seq !== todayRenderSeq) return;
+  const now = Date.now();
+  const day = todayDayState(now);
+  state.todayDay = day.date;
+  const groups = todayPicksFor(rows, day, now);
+  const mineEntries = todayMineEntries();
+  TODAY_GROUPS.clear();
+  for (const g of groups) TODAY_GROUPS.set(g.id, g);
+  for (const e of mineEntries) TODAY_GROUPS.set(e.key, e.group);
+  root.innerHTML = todayPageHtml(groups, day, mineEntries, { favs: todayFavs() });
+  scheduleTodayRollover();
+}
+
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  const actEl = t.closest('[data-today-act]');
+  if (actEl) {
+    const act = actEl.dataset.todayAct || '';
+    if (act === 'mine') {
+      state.todayMine = !state.todayMine;
+      if (state.view === 'today') renderToday();
+      return;
+    }
+    if (act === 'undo') {
+      if (todayUndoAction(Date.now())) {
+        if (state.view === 'today') renderToday();
+      }
+      const drawer = $('#drawer');
+      if (drawer && drawer.classList.contains('on')) closeDrawer();
+      return;
+    }
+    const groupId = actEl.dataset.group || actEl.dataset.id || '';
+    const group = todayFindGroup(groupId);
+    if (!group) return;
+    if (todayApplyAction(act, groupId, { group })) {
+      const drawer = $('#drawer');
+      if (drawer && drawer.classList.contains('on')) closeDrawer();
+      if (state.view === 'today') renderToday();
+    }
+    return;
+  }
+  const openEl = t.closest('[data-today-open]');
+  if (!openEl) return;
+  if (t.closest('a[href]')) return;
+  openTodayDetail(openEl.dataset.todayOpen);
+});
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('visibilitychange', () => {
+    if (typeof document.hidden !== 'undefined' && document.hidden) return;
+    if (state.view !== 'today') return;
+    const crossed = beijingDayKey(Date.now()) !== state.todayDay;
+    if (crossed) resetTodayCache();
+    if (state.todayRows || crossed) renderToday();
+  });
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('focus', () => {
+    if (state.view !== 'today') return;
+    if (beijingDayKey(Date.now()) !== state.todayDay) {
+      if (state.todayRows) resetTodayCache();
+      renderToday();
+    }
+  });
+}
+
 
 /* ------------------------------------------------------------------ 推特素材 */
 
@@ -1655,11 +2582,16 @@ function socEntry(key) {
   return (state.socData && state.socData.entries || []).find((e) => e.key === key);
 }
 
-const RENDER = { topic: () => renderBoard('topic'), game: () => renderBoard('game'), social: renderSocial, archive: renderArchive, sources: renderSources };
+const RENDER = { today: () => renderToday(), topic: () => renderBoard('topic'), game: () => renderBoard('game'), social: renderSocial, archive: renderArchive, sources: renderSources };
 
 function switchView(v) {
-  if (!RENDER[v]) v = state.tabOrder[0];
+  if (!RENDER[v]) v = 'today';
   state.view = v;
+  try {
+    document.title = v === 'today' ? '今日重点' : `${TAB_LABEL[v] || ''} · 游戏资讯雷达`;
+    document.body.classList.toggle('view-today', v === 'today');
+  } catch {}
+  refreshStarCount();
   // 搜索词只属于当前榜单：切 tab 还留着上一条筛选，会让人以为内容变少了
   state.q = '';
   // 榜单页自带一个时间选择器（标签行里），右上角那个就藏起来，避免出现两个。
@@ -1683,7 +2615,7 @@ function switchView(v) {
   Promise.resolve(RENDER[v]()).then(refreshStarCount);
 }
 
-window.addEventListener('hashchange', () => switchView(location.hash.slice(1) || state.tabOrder[0]));
+window.addEventListener('hashchange', () => switchView(location.hash.slice(1) || 'today'));
 
 $('#tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-view]');
@@ -1895,6 +2827,9 @@ document.addEventListener('click', (e) => {
     const radar = k.slice(6);
     state.cache.delete(`${radar}-${state.days}-${state.all}`);
     renderBoard(radar);
+  } else if (k === 'today') {
+    resetTodayCache();
+    renderToday();
   } else if (k === 'social') {
     state.socError = '';
     state.socData = null;
@@ -1934,11 +2869,13 @@ document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select, textarea')) return;
   // 键盘也能打开卡片详情（焦点在卡片本身时 Enter / 空格 = 点卡片空白区）
   if (e.key === 'Enter' || e.key === ' ') {
-    const card = e.target.closest && e.target.closest('.gc, .soc-card, .wgi');
+    const card = e.target.closest && e.target.closest('.gc, .soc-card, .wgi, .today-card, .today-mine-row');
     if (card && e.target === card) {
       e.preventDefault();
       if (card.classList.contains('soc-card')) {
         if (card.dataset.key) openSocDrawer(card.dataset.key);
+      } else if (card.classList.contains('today-card') || card.classList.contains('today-mine-row')) {
+        if (card.dataset.todayOpen) openTodayDetail(card.dataset.todayOpen);
       } else if (card.dataset.id) {
         openDrawer(card.dataset.id, card.dataset.rank ? Number(card.dataset.rank) : null);
       }
@@ -2077,7 +3014,7 @@ refreshStarCount();
 
 detectMode().then(() => {
   loadStats();
-  state.view = location.hash.slice(1) || state.tabOrder[0];
+  state.view = location.hash.slice(1) || 'today';
   renderTabs();
   switchView(state.view);
 });

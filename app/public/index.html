@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>游戏资讯雷达</title>
+    <title>今日重点</title>
     <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
@@ -17,8 +17,10 @@
         <div class="hdr-l">
           <span class="brand">游戏资讯雷达</span>
           <nav class="tabs" id="tabs">
-            <button data-view="game" class="on">重点游戏</button>
+            <button data-view="today" class="on">今日重点</button>
+            <button data-view="game">重点游戏</button>
             <button data-view="topic">重点新闻</button>
+            <button data-view="social">推特素材</button>
             <button data-view="archive">存档</button>
             <button data-view="sources">信源</button>
           </nav>
@@ -59,7 +61,8 @@
     </header>
 
     <main class="wrap">
-      <section id="view-topic" class="view"></section>
+      <section id="view-today" class="view"></section>
+      <section id="view-topic" class="view hidden"></section>
       <section id="view-game" class="view hidden"></section>
       <section id="view-social" class="view hidden"></section>
       <section id="view-archive" class="view hidden"></section>

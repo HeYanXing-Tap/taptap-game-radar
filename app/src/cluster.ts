@@ -1,4 +1,4 @@
-import { exec, foldTrad, log, nowIso, one, q, similarity, titleKey, titleTokens } from './db.ts';
+import { eventFirstCaptured, exec, foldTrad, log, nowIso, one, q, similarity, titleKey, titleTokens } from './db.ts';
 import { chatJson } from './llm.ts';
 import { hasLlm, llmConfig } from './config.ts';
 import { displayScore } from './rank.ts';
@@ -341,6 +341,8 @@ export interface HotEvent {
   summary: string | null;
   first_at: string;
   last_at: string;
+  /** 事件真实首次采集时间（ISO UTC）：最早成员的 items.fetched_at；缺失 null。 */
+  first_captured_at: string | null;
   sources: number;
   items: number;
   heat: number;
@@ -388,10 +390,11 @@ export function computeHeat(asOf = Date.now()): HotEvent[] {
          SELECT 1 FROM items x JOIN prescreen px ON px.item_id = x.id AND px.radar = 'topic'
          WHERE x.event_id = e.id AND px.related = 'off'
        )
-     ORDER BY ts`,
+    ORDER BY ts`,
     new Date(asOf - 7 * 86_400_000).toISOString(),
     new Date(asOf).toISOString()
   );
+  const eventCaptures = eventFirstCaptured(rows.map((r) => r.event_id));
 
   const byEvent = new Map<
     number,
@@ -408,6 +411,7 @@ export function computeHeat(asOf = Date.now()): HotEvent[] {
         summary: r.summary,
         first_at: r.first_at,
         last_at: r.last_at,
+        first_captured_at: eventCaptures.get(r.event_id) ?? null,
         sources: 0,
         items: 0,
         heat: 0,

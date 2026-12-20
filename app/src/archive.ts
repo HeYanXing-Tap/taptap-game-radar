@@ -60,6 +60,7 @@ export interface WeeklyItem {
   display: number;
   source: string;
   published_at: string | null;
+  first_captured_at: string | null;
   url: string;
   tier: number;
 }
@@ -91,6 +92,7 @@ export interface WeeklyGame {
   image: string | null;
   shot: string | null;
   appid: number | null;
+  first_captured_at: string | null;
 }
 
 export interface Week {
@@ -157,6 +159,7 @@ function toItem(e: BoardEntry, now: number): WeeklyItem {
     display: displayScore(e, now),
     source: e.source_name,
     published_at: e.published_at,
+    first_captured_at: e.first_captured_at ?? null,
     url: e.url,
     tier: e.tier,
   };
@@ -344,6 +347,7 @@ function toGame(e: PooledEntry): WeeklyGame {
     image: e.image,
     shot: e.shot ?? null,
     appid: e.appid ?? null,
+    first_captured_at: e.first_captured_at ?? null,
   };
 }
 
