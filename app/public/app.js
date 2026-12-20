@@ -561,68 +561,46 @@ const cleanVerdict = (v) => {
 function card(e, passing, lead, prevSrc, radar, ctx = {}) {
   // 重点游戏是封面卡片网格，和选题的横向条目不是同一种东西，分开写。
   if (radar === 'game') return gameCard(e, ctx);
-  const isGame = false;
   const starred = flagGet('star', e.item_id);
   const hidden = flagGet('hide', e.item_id);
-  // ≥80 分的选题给一条极细的深色竖线：一屏里最值得写的三五条要能被眼睛直接抓到
-  const high = radar === 'topic' && (e.total ?? 0) >= 80;
-  const cls = [passing ? 'pass' : 'fail', lead ? 'lead' : '', isGame ? 'game' : '', isGame && cardImage(e) ? '' : 'nocover',
-    starred ? 'starred' : '', hidden ? 'ishidden' : '', high ? 'high' : '']
+  const high = (e.total ?? 0) >= 80;
+  const cls = [passing ? 'pass' : 'fail', lead ? 'lead' : '', starred ? 'starred' : '', hidden ? 'ishidden' : '', high ? 'high' : '']
     .join(' ').replace(/\s+/g, ' ').trim();
   const tierBadge = e.tier === 3 ? '<span class="tier3">一手</span>' : '';
   const heat = e.event_sources > 1 ? `<span>${e.event_sources} 源在说</span>` : '';
   const alsoN = (e.also ?? 1) - 1;
-  const also = alsoN > 0 ? `<span class="also">${radar === 'game' ? '同作品另有' : '同事件另有'} ${alsoN} ${radar === 'game' ? '条' : '篇'}</span>` : '';
-  // 「Steam 查不到」是我们的检索结果，不是作品的状态——别挂在卡片上让人以为是游戏的问题
-  const stage = isGame && e.stage_label && e.stage_label !== 'Steam 查不到'
-    ? `<span class="stage ${stageClass(e.stage_label)}">${esc(e.stage_label)}</span>` : '';
-  // 编辑部在 Slack 里圈过的标的：分数不够也保留，标出来免得被当成漏掉的
+  const also = alsoN > 0 ? `<span class="also">同事件另有 ${alsoN} 篇</span>` : '';
   const watchTag = e.watch ? '<span class="watchtag">编辑部圈过</span>' : '';
-  // 今日焦点不再单独占一个大框——它和抢跑池说的是同一批游戏。
-  // 改成卡片上的一枚角标，既省版面，也不会让人以为上面和下面是两批东西。
-
-  const headline = isGame ? (e.games && e.games[0]) || e.title : e.title;
-  // 重点游戏把游戏名当标题、原文章标题退成一行出处；选题则相反。
-  // 「出处文章标题」这一行不再显示：结论已经把它的事实讲完了，source_name 也在 meta 行里，
-  // 再印一遍只是噪音。选题本来就把文章标题当标题，所以这里只对重点游戏生效。
-  const sub = '';
-
-  // 封面列永远占位，保证所有行的正文宽度一致；图挂了就把这一格留空。
-  const img = isGame ? cardImage(e) : null;
-  // 没有图就不占位：空盒子比没图更难看（留白会让整行像缺了一块）。
-  const cover = isGame && img
-    ? `<div class="cover"><img src="${esc(img)}" alt="" loading="lazy"
-         onerror="const p=this.closest('.row');p.classList.add('nocover');this.remove();if(!p.querySelector('.gnc')){const s=document.createElement('span');s.className='gnc';s.textContent='NO COVER';p.appendChild(s)}" /></div>`
-    : '';
-
-  // 进池的作品按「池内分数」排（抢跑看 B站+背书、首发看口碑+日增、黑马看涨速），
-  // 和证据分不是同一把尺子，所以数字要跟排序对齐，否则左边 55、顺序按 81 排，看着像 bug。
-  const num = isGame && e.stage_score != null ? e.stage_score : e.total;
-  // 池内优先显示排名：分数是「证据够不够」，排名才是「今天先看哪个」。
-  // 黑马池分数天然偏低（涨速还没快照），只写分数会让人误以为作品差。
-  const rankText = ctx.rank != null ? `#${ctx.rank}` : String(Math.round(num));
-
+  const headline = e.title;
+  const img = cardImage(e) || '';
+  const source = e.source_name || '';
+  const num = Math.round(e.total ?? 0);
+  const time = e.published_at ? relTime(e.published_at) : e.rank ? `榜 #${e.rank}` : '时间未知';
+  const angle = lead && e.angle ? `<p class="nangle">${esc(e.angle)}</p>` : '';
   return `
-  <article class="row ${cls}" data-id="${e.item_id}">
-    <div class="acts">
-      <button class="act star${starred ? ' on' : ''}" data-act="star" data-id="${e.item_id}" title="${starred ? '取消标星' : '标星，待跟进'}">${starred ? '★' : '☆'}</button>
-      <button class="act hide" data-act="hide" data-id="${e.item_id}" title="忽略，本地隐藏">×</button>
+  <article class="ncard ${cls}" data-id="${e.item_id}">
+    <div class="ncover${img ? '' : ' tc-text'}">
+      ${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('tc-text');this.remove()" />` : ''}
+      <span class="tc-fb"><span class="tc-src">${esc(source || '新闻')}</span><span class="tc-title">${esc(headline)}</span></span>
+      <span class="nscore">${num}</span>
+      <span class="nacts">
+        <button class="act star${starred ? ' on' : ''}" data-act="star" data-id="${e.item_id}" title="${starred ? '取消标星' : '标星，待跟进'}">${starred ? '★' : '☆'}</button>
+        <button class="act hide" data-act="hide" data-id="${e.item_id}" title="忽略，本地隐藏">×</button>
+      </span>
     </div>
-    <div class="s${ctx.rank != null ? ' rank' : ''}">${rankText}</div>
-    <div class="b">
-      <h3><a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${esc(headline)}</a></h3>
-      ${cleanVerdict(e.verdict) ? `<p class="v">${esc(cleanVerdict(e.verdict))}</p>` : ''}
-      <div class="m">
-        ${watchTag}${stage}
-        ${e.source_name && e.source_name !== prevSrc ? `<span class="src">${esc(e.source_name)}${tierBadge}</span>` : ''}
-        <span>${e.published_at ? relTime(e.published_at) : e.rank ? `榜 #${e.rank}` : '时间未知'}</span>
-        ${ctx.rank != null ? `<span class="pts">${Math.round(num)} 分</span>` : ''}${heat}${also}
+    <div class="nbody">
+      <h3 class="ntitle"><a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${esc(headline)}</a></h3>
+      ${cleanVerdict(e.verdict) ? `<p class="nv">${esc(cleanVerdict(e.verdict))}</p>` : ''}
+      ${angle}
+      <div class="nm">
+        ${watchTag}
+        ${source && source !== prevSrc ? `<span class="src">${esc(source)}${tierBadge}</span>` : ''}
+        <span>${time}</span>${heat}${also}
       </div>
-      ${sub}
-      ${lead && e.angle && radar === 'topic' ? `<p class="a">${esc(e.angle)}</p>` : ''}
+      <div class="nfoot">
+        <button class="copybtn" data-copy-one="topic" data-id="${e.item_id}" title="复制这条重点新闻：分数＋角度＋链接">复制</button>
+      </div>
     </div>
-    ${cover}
-    <button class="copybtn" data-copy-one="topic" data-id="${e.item_id}" title="复制这条重点新闻：分数＋角度＋链接">复制</button>
   </article>`;
 }
 
@@ -839,9 +817,9 @@ function gameCard(e, ctx = {}) {
   // 创意新游没有 Steam/B 站事实，旧 verdict 多是「值得做…」的判断句，
   // 换成选题标题当卖点更贴切（标题里就是那个怪点子）。
   const sum = ctx.fresh ? String(e.title || cleanVerdict(e.verdict) || '') : cleanVerdict(e.verdict);
-  const scoreTxt = e.stage_score != null ? `${Math.round(e.stage_score)}分` : null;
-  // 排名和分数合成一个角标，分数就不再挤在标签堆里了
-  const badge = ctx.rank != null ? `#${ctx.rank}${scoreTxt ? ` · ${scoreTxt}` : ''}` : scoreTxt;
+  // 评分角标只放分数；排名挪到底栏，和「发布时间 / 更新时间」这类数字分家。
+  const scoreTxt = e.stage_score != null ? String(Math.round(e.stage_score)) : null;
+  const badge = scoreTxt;
 
   // 身份标签最多两个、绝不换行：只留「它是什么」，不留「什么时候抓的」。
   const tags = [];
@@ -885,7 +863,7 @@ function gameCard(e, ctx = {}) {
       ${sum ? `<p class="gsum" title="${esc(sum)}">${esc(sum)}</p>` : ''}
       ${tags.length ? `<div class="gtags">${tags.slice(0, 2).join('')}</div>` : ''}
       <div class="gfoot">
-        <span class="gf-l">${esc(footL)}</span>
+        <span class="gf-l">${ctx.rank != null ? `<span class="gpos">#${ctx.rank}</span>` : ''}${esc(footL)}</span>
         ${ctx.fresh && e.appid ? `<a class="gf-steam" href="https://store.steampowered.com/app/${esc(e.appid)}" target="_blank" rel="noopener">Steam 页面</a>` : ''}
         <button class="copybtn gf-copy" data-copy-one="game" data-id="${e.item_id}" title="复制这款游戏：池子＋分数＋事实＋链接">复制</button>
       </div>
@@ -1113,19 +1091,20 @@ async function renderBoard(radar) {
     // 首屏只放 15 条：再往下就是「今天第三条以后的事」，不该让人先滚屏再思考。
     const TOP = 15;
     const shown = state.topicOpen ? list : list.slice(0, TOP);
-    bodyHtml = shown
-      .map((e, i) => card(e, e.pass !== false, i === 0, i ? shown[i - 1].source_name : null, radar))
-      .join('');
     if (!list.length) {
       bodyHtml = `<div class="empty">${
         state.starOnly
           ? '还没有收藏的条目。在条目右上角点 ☆，这里就只列你标星的。'
           : '没有匹配的条目。换个关键词，或把筛选清掉。'
       }</div>`;
-    }
-    const rest = list.length - shown.length;
-    if (rest > 0) {
-      bodyHtml += `<button class="expand" data-act="expand">展开剩余 ${rest} 条</button>`;
+    } else {
+      bodyHtml = `<div class="newsgrid">${shown
+        .map((e, i) => card(e, e.pass !== false, i === 0, i ? shown[i - 1].source_name : null, radar))
+        .join('')}</div>`;
+      const rest = list.length - shown.length;
+      if (rest > 0) {
+        bodyHtml += `<button class="expand" data-act="expand">展开剩余 ${rest} 条</button>`;
+      }
     }
   }
 
@@ -1135,7 +1114,7 @@ async function renderBoard(radar) {
   el.innerHTML =
     radar === 'game'
       ? mk + ris + bodyHtml
-      : mk + ris + head + `<div class="panel">${bodyHtml}</div>`;
+      : mk + ris + head + bodyHtml;
 
 }
 
@@ -1604,13 +1583,16 @@ function todayDayState(now = Date.now()) {
   return st;
 }
 
+const TODAY_PER_LINE = 3;
+const TODAY_LOOKAHEAD = 12;
+
 function todaySelectCandidates(rowsByLine, dayState, now = Date.now()) {
   const read = new Set((dayState && dayState.read) || []);
   const skipped = new Set((dayState && dayState.skipped) || []);
   const picked = [];
   for (const [line] of TODAY_LINES) {
     const rows = Array.isArray(rowsByLine && rowsByLine[line]) ? rowsByLine[line] : [];
-    let pick = null;
+    let n = 0;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       if (!row || typeof row !== 'object') continue;
@@ -1618,17 +1600,17 @@ function todaySelectCandidates(rowsByLine, dayState, now = Date.now()) {
       if (!todayCapturedToday(row, now)) continue;
       const id = todayRowId(line, row, i);
       if (read.has(id) || skipped.has(id)) continue;
-      pick = {
+      picked.push({
         line,
         lineLabel: TODAY_LINE_LABEL[line] || line,
         id,
         row,
         links: todayRowLinks(row),
         events: todayRowEvents(row),
-      };
-      break;
+      });
+      n += 1;
+      if (n >= TODAY_LOOKAHEAD) break;
     }
-    if (pick) picked.push(pick);
   }
   return picked;
 }
@@ -1654,8 +1636,45 @@ function todayGroupPicks(picks) {
   for (const g of groups) g.id = g.origins.map((o) => o.id).join('|');
   return groups;
 }
+function todayBoardFor(rowsByLine, dayState, now = Date.now()) {
+  const picks = todaySelectCandidates(rowsByLine, dayState, now);
+  const groups = todayGroupPicks(picks);
+  const groupOf = new Map();
+  for (const g of groups) for (const o of g.origins) groupOf.set(o.id, g);
+  const picksOf = (line) => picks.filter((p) => p.line === line);
+  const lineGroups = {};
+  for (const [line] of TODAY_LINES) {
+    const seen = new Set();
+    const arr = [];
+    for (const p of picksOf(line)) {
+      const g = groupOf.get(p.id);
+      if (!g || seen.has(g.id)) continue;
+      seen.add(g.id);
+      arr.push(g);
+      if (arr.length >= TODAY_PER_LINE) break;
+    }
+    lineGroups[line] = arr;
+  }
+  const byLine = {};
+  for (const [line] of TODAY_LINES) byLine[line] = [];
+  const used = new Set();
+  for (const [line] of TODAY_LINES) {
+    for (const p of picksOf(line)) {
+      if (byLine[line].length >= TODAY_PER_LINE) break;
+      const g = groupOf.get(p.id);
+      if (!g) continue;
+      if (byLine[line].includes(g)) continue;
+      if (used.has(g.id)) continue; // 跨榜同题只显示一张；空出的位由本线下一条补上
+      byLine[line].push(g);
+      used.add(g.id);
+    }
+  }
+  const flat = [];
+  for (const [line] of TODAY_LINES) for (const g of byLine[line]) flat.push(g);
+  return { groups: flat, byLine, lineGroups };
+}
 function todayPicksFor(rowsByLine, dayState, now = Date.now()) {
-  return todayGroupPicks(todaySelectCandidates(rowsByLine, dayState, now));
+  return todayBoardFor(rowsByLine, dayState, now).groups;
 }
 
 const TODAY_KANA_RE = /[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]/;
@@ -1724,12 +1743,75 @@ function todayScoreOf(line, row) {
 }
 function todayImageOf(line, row) {
   if (!row || typeof row !== 'object') return '';
-  if (line === 'game') return cardImage(row) || '';
+  if (line === 'game' || line === 'topic') return cardImage(row) || '';
   if (line === 'social') {
     const g = socImgOf(row);
     return g[0] || '';
   }
   return '';
+}
+function todayReleaseInfo(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  const parts = t.split(/[。；;\n｜|]/).map((x) => x.trim()).filter(Boolean);
+  const hit = parts.find((p) => /(发售|上线|推出|抢先体验|Early Access|EA\b|公测|测试|定档|Steam|PlayStation|PS5|Xbox|Switch|iOS|Android|PC\b|端游|手游|主机)/i.test(p));
+  return hit ? (hit.length > 56 ? hit.slice(0, 56) : hit) : '';
+}
+function todayFactOf(line, row) {
+  if (!row || typeof row !== 'object') return '';
+  const clean = (v) => todayText(v).replace(/^结论\s*[：:]\s*/, '').trim();
+  const title = todayTitleOf(line, row);
+  const norm = (x) => String(x || '').replace(/[\s\p{P}\p{S}]/gu, '');
+  const grams = (x) => { const n = norm(x); const set = new Set(); for (let i = 0; i + 1 < n.length; i++) set.add(n.slice(i, i + 2)); return set; };
+  const overlap = (x, y) => {
+    const a = grams(x), b = grams(y);
+    if (!a.size || !b.size) return 0;
+    let hit = 0;
+    for (const g of a) if (b.has(g)) hit++;
+    return (2 * hit) / (a.size + b.size);
+  };
+  // 一句有效事实必须「标题之外」：复述标题（或高度重合）的候选直接跳过，换下一句。
+  const fresh = (x) => {
+    const t = clean(x);
+    if (!t) return '';
+    if (title && (norm(t) === norm(title) || overlap(t, title) >= 0.6)) return '';
+    return t;
+  };
+  let out = '';
+  let prefix = '';
+  if (line === 'game') {
+    const pool = [cleanVerdict(row.verdict), clean(row.summary)].map(clean).filter(Boolean);
+    const usable = pool.map(fresh).filter(Boolean);
+    // 优先拿「平台 / 发售」这一句；没有再看第一条不复述标题的摘要。
+    const REL = /发售|上线|Steam|PlayStation|PS5|PS4|Xbox|Switch|iOS|Android|PC\b|抢先体验|Early Access|公测|测试|定档/i;
+    out = usable.find((x) => REL.test(x)) || usable[0] || '';
+    const rawStage = clean(row.stage_label);
+    // 内部 stage 值（fresh/upcoming/…）不直接露给读者，翻成中文；能拿到 label 就用 label。
+    const STAGE_ZH = { upcoming: '尚未发售', launch: '已发售', surge: '黑马', fresh: '创意新游' };
+    const stage = rawStage || STAGE_ZH[clean(row.stage)] || '';
+    // 发售 / 测试状态本身就是「有效事实」：verdict 里没说就补在最前。
+    if (stage && out && !/发售|已上线|已开|测试|抢先|EA|公测|预约|创意新游/.test(out)) prefix = stage + ' · ';
+    if (!out) { out = pool[0] || ''; if (stage) prefix = stage + ' · '; }
+    // 裁决里没写平台 / 发售，就从摘要 / facts 里补一句现成的；不新增模型、不改原字段。
+    if (out && !REL.test(out)) {
+      const extra = todayReleaseInfo(clean(row.summary) + ' ' + clean(row.facts));
+      if (extra && overlap(extra, title) < 0.6 && !norm(out).includes(norm(extra))) out = out + ' · ' + extra;
+    }
+  } else if (line === 'social') {
+    const p = String(row.platform || '').toLowerCase();
+    const plat = p === 'bilibili' ? 'B站' : p === 'youtube' ? 'YouTube' : p === 'web' ? '网页' : clean(row.platform);
+    const plays = Number(row.plays || 0);
+    const stat = plays > 0 ? `${plat || '社媒'} ${plays >= 10000 ? (plays / 10000).toFixed(1) + ' 万' : plays} 播放` : '';
+    out = [clean(row.why), clean(row.media_tip), cleanVerdict(row.verdict)].map(fresh).find(Boolean) || '';
+    if (stat) prefix = stat + (out ? ' · ' : '');
+  } else {
+    out = [cleanVerdict(row.verdict), clean(row.summary)].map(fresh).find(Boolean) || clean(row.summary) || clean(row.angle);
+  }
+  if (!out && line !== 'social') {
+    const facts = clean(row.facts);
+    if (facts) out = facts.split(/[｜|]/).map((x) => x.trim()).filter(Boolean).slice(0, 2).join(' · ');
+  }
+  return (prefix + out).replace(/\s+/g, ' ').trim();
 }
 function todayExtraLinks(row) {
   const out = [];
@@ -2047,80 +2129,61 @@ function openTodayDetail(id) {
   showDrawer();
 }
 function todayCardHtml(group, ctx = {}) {
-  const primary = group.origins[0];
+  const line = ctx.line || group.lines[0] || 'game';
+  const primary = group.origins.find((o) => o.line === line) || group.origins[0];
   const row = primary.row || {};
   const title = todayTitleOf(primary.line, row) || '原文';
   const favs = ctx.favs || todayFavs();
   const starred = !!favs[group.id];
-  const sources = [...new Set(group.origins.map((o) => todaySourceOf(o.line, o.row)).filter(Boolean))];
-  const capRaw = todayFirstCapturedMs(row) != null ? String(row.first_captured_at).trim() : '';
-  const cap = capRaw ? todayTimeText(capRaw, false) : '';
+  const source = todaySourceOf(primary.line, row);
   const score = todayScoreOf(primary.line, row);
-  const pool = primary.line === 'game' ? (POOL_LABEL[row.stage] || (row.stage === 'fresh' ? '创意新游' : '')) : '';
-  const meta = [];
-  if (sources.length) meta.push(`<span class="today-src">${esc(sources.slice(0, 3).join(' / '))}</span>`);
-  if (cap) meta.push(`<span class="today-cap">${esc(cap)} 采集</span>`);
-  if (pool) meta.push(`<span class="today-pool">${esc(pool)}</span>`);
-  if (score != null) meta.push(`<span class="today-pts">${esc(String(score))} 分</span>`);
-  if (group.origins.length > 1) meta.push(`<span class="today-origins-n">${group.origins.length} 篇原文</span>`);
+  const fact = todayFactOf(primary.line, row);
+  const url = safeUrl(row.url || '');
   const img = todayImageOf(primary.line, row);
-  const thumb = img
-    ? `<div class="today-thumb"><img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.remove()" /></div>`
-    : '';
   const ids = group.origins.map((o) => o.id).join(' | ');
-  const seenOriginTitles = new Set([title]);
-  const extraOrigins = group.origins.slice(1).filter((o) => {
-    const t = todayTitleOf(o.line, o.row) || todaySourceOf(o.line, o.row) || '原文';
-    if (seenOriginTitles.has(t)) return false;
-    seenOriginTitles.add(t);
-    return true;
-  }).map((o) => {
-    const label = `${TODAY_LINE_LABEL[o.line] || o.line} · ${todayTitleOf(o.line, o.row) || todaySourceOf(o.line, o.row) || '原文'}`;
-    const u = safeUrl(o.row && o.row.url);
-    return u
-      ? `<a class="today-origin" href="${esc(u)}" target="_blank" rel="noopener">${esc(label)}</a>`
-      : `<span class="today-origin">${esc(label)}</span>`;
-  }).join('');
-  return `<article class="today-card" tabindex="0" role="button" data-today-open="${esc(group.id)}" data-today-lines="${esc(group.lines.join(' '))}" data-today-ids="${esc(ids)}" data-captured="${esc(capRaw)}" aria-label="查看证据：${esc(title)}">
-    <div class="today-card-top">
-      <div class="today-lines">${group.lines.map(todayLineBadge).join('')}</div>
+  const capRaw = todayFirstCapturedMs(row) != null ? String(row.first_captured_at).trim() : '';
+  return `<article class="today-card" tabindex="0" role="button" data-today-open="${esc(group.id)}" data-today-lines="${esc(group.lines.join(' '))}" data-today-ids="${esc(ids)}" data-captured="${esc(capRaw)}" aria-label="查看详情：${esc(title)}">
+    <div class="today-cover${img ? '' : ' tc-text'}">
+      ${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('tc-text');this.remove()" />` : ''}
+      <span class="tc-fb"><span class="tc-src">${esc(source || '')}</span><span class="tc-title">${esc(title)}</span></span>
+      ${score != null ? `<span class="today-score">${esc(String(score))}</span>` : ''}
     </div>
-    <div class="today-card-body">
-      <div class="today-card-text">
-        <h2 class="today-card-title">${esc(title)}</h2>
-      </div>
-      ${thumb}
-    </div>
-    ${extraOrigins ? `<div class="today-origins">${extraOrigins}</div>` : ''}
-    <div class="today-card-foot">
-      ${meta.length ? `<div class="today-card-meta">${meta.join('')}</div>` : ''}
-      <div class="today-acts">
-        <button class="today-act fav${starred ? ' on' : ''}" type="button" data-today-act="fav" data-group="${esc(group.id)}" aria-pressed="${starred ? 'true' : 'false'}" title="${starred ? '取消收藏' : '收藏'}">${starred ? '★ 已收藏' : '☆ 收藏'}</button>
-        <button class="today-act" type="button" data-today-act="read" data-group="${esc(group.id)}" title="标为已读">✓ 已读</button>
-        <button class="today-act" type="button" data-today-act="skip" data-group="${esc(group.id)}" title="跳过这条">跳过</button>
+    <div class="today-body">
+      <h3 class="today-card-title">${esc(title)}</h3>
+      ${fact ? `<p class="today-fact">${esc(fact)}</p>` : ''}
+      <div class="today-card-foot">
+        <span class="today-foot-src">${esc(source || '')}</span>
+        ${url ? `<a class="today-orig-link" href="${esc(url)}" target="_blank" rel="noopener">原文 ↗</a>` : ''}
+        <button class="today-star${starred ? ' on' : ''}" type="button" data-today-act="fav" data-group="${esc(group.id)}" aria-pressed="${starred ? 'true' : 'false'}" title="${starred ? '取消收藏' : '收藏'}">${starred ? '★' : '☆'}</button>
       </div>
     </div>
   </article>`;
 }
-function todayBlankHtml(line) {
-  return `<div class="today-blank" data-today-line="${esc(line)}" aria-label="${esc(TODAY_LINE_LABEL[line] || line)}">${todayLineBadge(line)}</div>`;
+function todayColHtml(line, groups, ctx = {}) {
+  const cards = groups.map((g) => todayCardHtml(g, { ...ctx, line })).join('');
+  return `<section class="today-col ${esc(line)}" aria-label="${esc(TODAY_LINE_LABEL[line] || line)}">
+    <h2 class="today-col-head">${esc(TODAY_LINE_LABEL[line] || line)}<small>${groups.length}</small></h2>
+    <div class="today-col-body">${cards}</div>
+  </section>`;
 }
-function todaySlotsHtml(groups, ctx = {}) {
-  const byLine = new Map();
-  for (const g of groups) for (const line of g.lines) byLine.set(line, g);
-  const done = new Set();
-  const out = [];
+function todayGridHtml(board, tab, ctx = {}) {
+  const all = !tab || tab === 'all' || !TODAY_LINE_LABEL[tab];
+  const columns = all ? (board && board.byLine) || {} : { [tab]: ((board && board.lineGroups) || {})[tab] || [] };
+  const parts = [];
   for (const [line] of TODAY_LINES) {
-    const g = byLine.get(line);
-    if (g) {
-      if (done.has(g.id)) continue;
-      done.add(g.id);
-      out.push(todayCardHtml(g, ctx));
-    } else {
-      out.push(todayBlankHtml(line));
-    }
+    if (!all && line !== tab) continue;
+    const gs = columns[line] || [];
+    if (!gs.length) continue;
+    parts.push(todayColHtml(line, gs, ctx));
   }
-  return out.join('');
+  if (!parts.length) return `<div class="today-empty">今天这里暂时没有新上榜的内容</div>`;
+  return `<div class="today-grid${all ? '' : ' single'}" data-today-tab="${all ? 'all' : esc(tab)}">${parts.join('')}</div>`;
+}
+function todayTabsHtml(active) {
+  const cur = active || 'all';
+  const items = [['all', '全部'], ...TODAY_LINES];
+  return `<div class="today-tabs" role="tablist" aria-label="今日重点分类">${items.map(([k, label]) =>
+    `<button class="today-tab${cur === k ? ' on' : ''}" type="button" role="tab" aria-selected="${cur === k ? 'true' : 'false'}" data-today-tab="${esc(k)}">${esc(label)}</button>`).join('')}</div>`;
 }
 function todayMineHtml(entries) {
   const rows = entries.map((e) => {
@@ -2143,13 +2206,15 @@ function todayMineHtml(entries) {
     ${rows || '<div class="today-mine-empty" aria-hidden="true"></div>'}
   </section>`;
 }
-function todayPageHtml(groups, day, mineEntries, ctx = {}) {
+function todayPageHtml(board, day, mineEntries, ctx = {}) {
   const favs = ctx.favs || todayFavs();
   const undo = Array.isArray(day && day.undo) ? day.undo : [];
   const last = undo.length ? undo[undo.length - 1] : null;
   const undoLabel = last
     ? ({ fav: last.op === 'add' ? '已收藏' : '已取消收藏', read: '已读', skip: '已跳过', unread: '已移除' }[last.type] || '')
     : '';
+  const tabRaw = state.todayTab || 'all';
+  const tab = tabRaw === 'all' || TODAY_LINE_LABEL[tabRaw] ? tabRaw : 'all';
   return `<div class="today-page">
     <div class="today-head">
       <h1 class="today-title">今日重点</h1>
@@ -2159,8 +2224,9 @@ function todayPageHtml(groups, day, mineEntries, ctx = {}) {
       </div>
     </div>
     ${state.todayMine ? todayMineHtml(mineEntries) : ''}
-    <div class="today-grid" data-today-day="${esc((day && day.date) || '')}" data-today-count="${groups.length}">
-      ${todaySlotsHtml(groups, { ...ctx, favs })}
+    ${todayTabsHtml(tab)}
+    <div data-today-day="${esc((day && day.date) || '')}" data-today-count="${(board && board.groups ? board.groups.length : 0)}">
+      ${todayGridHtml(board || { byLine: {}, lineGroups: {}, groups: [] }, tab, { ...ctx, favs })}
     </div>
   </div>`;
 }
@@ -2282,18 +2348,25 @@ async function renderToday() {
   const now = Date.now();
   const day = todayDayState(now);
   state.todayDay = day.date;
-  const groups = todayPicksFor(rows, day, now);
+  const board = todayBoardFor(rows, day, now);
   const mineEntries = todayMineEntries();
   TODAY_GROUPS.clear();
-  for (const g of groups) TODAY_GROUPS.set(g.id, g);
+  for (const g of board.groups) TODAY_GROUPS.set(g.id, g);
+  for (const line of Object.keys(board.lineGroups)) for (const g of board.lineGroups[line]) TODAY_GROUPS.set(g.id, g);
   for (const e of mineEntries) TODAY_GROUPS.set(e.key, e.group);
-  root.innerHTML = todayPageHtml(groups, day, mineEntries, { favs: todayFavs() });
+  root.innerHTML = todayPageHtml(board, day, mineEntries, { favs: todayFavs() });
   scheduleTodayRollover();
 }
 
 document.addEventListener('click', (e) => {
   const t = e.target;
   if (!t || !t.closest) return;
+  const tabEl = t.closest('.today-tab[data-today-tab]');
+  if (tabEl) {
+    state.todayTab = tabEl.dataset.todayTab || 'all';
+    if (state.view === 'today') renderToday();
+    return;
+  }
   const actEl = t.closest('[data-today-act]');
   if (actEl) {
     const act = actEl.dataset.todayAct || '';
@@ -2416,13 +2489,14 @@ function socCard(e) {
   return `<article class="soc-card${done}" data-soc="open" data-key="${esc(e.key)}" tabindex="0" role="button" aria-label="打开详情：${esc(e.cn_hook || e.title || '')}">
     <div class="soc-cover">
       ${g[0] ? `<img src="${esc(g[0])}" alt="" loading="eager" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noimg');this.remove()" />` : '<div class="soc-noimg">无图</div>'}
-      <span class="soc-points">${Math.round(e.total)}<i>分 · ${Math.round(e.hours_ago)} 小时前</i></span>
+      <span class="soc-points">${Math.round(e.total)}</span>
       ${kind}${count}
     </div>
     <div class="soc-body">
       <div class="soc-meta">
         ${e.cn_exclusive ? '<span class="soc-cn">国内一手</span>' : ''}
         <span class="soc-bk">${esc(socBucketLabel(e))}</span>
+        <span class="soc-age">${Math.round(e.hours_ago)} 小时前</span>
       </div>
       <p class="soc-hook">${esc(e.cn_hook || e.title)}</p>
       <p class="soc-sub">${esc(e.media_tip || e.why || e.title)}</p>

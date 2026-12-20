@@ -1582,15 +1582,6 @@ a.gm-row[hidden] { display: none !important; }
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.today-thumb {
-  flex: 0 0 auto;
-  width: 68px;
-  height: 44px;
-  border-radius: 8px;
-  overflow: hidden;
-  background: var(--gray-bg);
-}
-.today-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .today-origins { display: flex; flex-direction: column; gap: 3px; min-width: 0; margin-top: -2px; }
 .today-origin {
   display: -webkit-box;
@@ -1746,7 +1737,6 @@ a.today-ev-title:hover { color: var(--accent-deep); }
   .today-card-foot { gap: 6px; }
   .today-acts { width: 100%; margin-left: 0; gap: 6px; }
   .today-act { min-height: 30px; padding: 4px 9px; font-size: 12px; }
-  .today-thumb { width: 58px; height: 38px; }
   .today-mine { padding: 10px 12px; }
   .today-dw-in { padding: 16px 15px 22px; }
   .today-dw-title { font-size: 17px; }
@@ -1760,5 +1750,282 @@ a.today-ev-title:hover { color: var(--accent-deep); }
   .today-mine-btn,
   .today-undo { height: 28px; padding: 0 9px; font-size: 12px; }
   .today-act { padding: 4px 8px; }
-  .today-thumb { width: 48px; height: 34px; }
+}
+
+/* ---- 今日重点 · 三列九条（3×3，纯文字紧凑列表） ---- */
+.today-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+.today-tab {
+  border: 1px solid var(--line); background: var(--card); color: var(--text);
+  border-radius: 999px; padding: 4px 12px; font-size: 12.5px; line-height: 1.6; cursor: pointer;
+}
+.today-tab:hover { border-color: #cbd5e1; color: var(--ink); }
+.today-tab.on { background: var(--accent-bg); color: var(--accent-deep); border-color: transparent; font-weight: 600; }
+.today-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.today-col { --today-t: var(--accent); min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.today-col.topic { --today-t: #385fb1; }
+.today-col.social { --today-t: #a85125; }
+.today-col-head {
+  display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 16px;
+  font-size: 16px; font-weight: 700; color: var(--ink); border-bottom: 1px solid var(--line);
+}
+.today-col-head::before { content: ""; width: 4px; height: 16px; border-radius: 2px; background: var(--today-t); }
+.today-col-head small { font-family: var(--num); font-size: 12px; font-weight: 400; color: var(--mute); }
+.today-col-body { padding: 0 16px 4px; }
+.today-col .today-card {
+  gap: 8px; border: 0; border-top: 1px solid var(--line); border-radius: 0;
+  padding: 14px 0 12px; background: transparent; box-shadow: none;
+}
+.today-col .today-card:first-child { border-top: 0; }
+.today-col .today-card:hover { transform: none; box-shadow: none; border-color: var(--line); }
+.today-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.today-col .today-card-title { margin: 0; font-size: 15.5px; line-height: 1.45; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
+.today-score {
+  flex: 0 0 auto; font-family: var(--num); font-size: 12px; font-weight: 700; color: var(--today-t);
+  background: color-mix(in srgb, var(--today-t) 9%, transparent); border-radius: 5px; padding: 1px 6px; line-height: 1.5;
+}
+.today-fact {
+  margin: 0; font-size: 13px; line-height: 1.65; color: var(--text);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+.today-col .today-card-foot { display: flex; align-items: center; gap: 10px; padding: 0; margin: 0; font-size: 11.5px; color: var(--mute); min-height: 24px; }
+.today-foot-src { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.today-orig-link { flex: 0 0 auto; color: var(--accent-deep); text-decoration: none; white-space: nowrap; }
+.today-orig-link:hover { text-decoration: underline; }
+.today-star { flex: 0 0 auto; border: 0; background: none; padding: 2px 2px; font-size: 16px; line-height: 1; color: var(--mute); cursor: pointer; }
+.today-star:hover { color: var(--amber); }
+.today-star.on { color: var(--amber); }
+.today-star:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+.today-empty { border: 1px dashed var(--line); border-radius: 14px; padding: 26px 18px; text-align: center; color: var(--mute); font-size: 13px; }
+.today-grid.single { grid-template-columns: minmax(0, 710px); justify-content: center; }
+@media (max-width: 860px) { .today-grid { gap: 10px; } }
+@media (max-width: 640px) {
+  .today-grid { grid-template-columns: minmax(0, 1fr); }
+  .today-col-head { padding: 10px 14px; font-size: 15px; }
+  .today-col-body { padding: 0 14px 2px; }
+  .today-col .today-card-title { font-size: 15px; }
+}
+
+
+/* ══════════════════════════════════════════════════════════════════
+   2026-12-20 定稿：四页统一「上图下文」卡片
+   - 分数角标统一在封面左上（10px / 高 24 / 14px Arial 700 / 圆角 6）
+   - 封面统一 16:9 懒加载；无图或图裂时用「来源 + 标题」的文字封面
+   - 标题 16/23、摘要 14/22、来源 12；圆角 12、间距 16
+   - 重点新闻 4 列；今日 3 列（每列≤3 条）；推特素材 4 列
+   ══════════════════════════════════════════════════════════════════ */
+
+/* —— 评分角标（四页统一） —— */
+.grank,
+.soc-points,
+.today-score,
+.nscore {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  z-index: 3;
+  display: inline-block;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(17, 24, 39, 0.82);
+  color: #fff;
+  font-family: Arial, "Helvetica Neue", Helvetica, sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+.soc-points i { display: none; }
+
+/* —— 16:9 封面 —— */
+.gcover { aspect-ratio: 16 / 9; }
+.today-cover,
+.ncover { position: relative; flex: none; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; background: #e5eaf0; }
+.today-cover img,
+.ncover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* 无图 / 图裂：真实信息文字封面（来源 + 标题） */
+.today-cover.tc-text,
+.ncover.tc-text { background: linear-gradient(140deg, #e8eef3 0%, #d4dee6 100%); }
+.tc-fb { display: none; }
+.tc-text .tc-fb {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 5px;
+  padding: 38px 14px 12px;
+}
+.tc-src { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; color: #475569; }
+.tc-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #0f172a;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* —— 今日 3×3：去掉外框，三列各自一列卡 —— */
+.today-grid { gap: 16px; }
+.today-col { background: transparent; border: 0; border-radius: 0; overflow: visible; }
+.today-grid.single { grid-template-columns: minmax(0, 380px); }
+.today-col-head { padding: 0 2px 10px; border-bottom: 0; }
+.today-col-body { padding: 0; display: flex; flex-direction: column; gap: 16px; }
+.today-col .today-card {
+  padding: 0;
+  gap: 0;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03);
+}
+.today-col .today-card:first-child { border-top: 1px solid var(--line); }
+.today-col .today-card:hover { transform: translateY(-1px); box-shadow: var(--shadow); border-color: #cbd5e1; }
+.today-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 8px; }
+.today-col .today-card-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 23px;
+  font-weight: 700;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.today-col .today-fact {
+  font-size: 14px;
+  line-height: 22px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.today-col .today-card-foot { font-size: 12px; padding: 0; margin-top: auto; padding-top: 2px; }
+.today-star { min-width: 24px; min-height: 24px; }
+
+/* —— 重点新闻：4 列卡片网格 —— */
+.newsgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
+.ncard {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+.ncard:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: #cbd5e1; }
+.ncard.ishidden { display: none; }
+.nbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; }
+.ntitle {
+  margin: 0;
+  font-size: 16px;
+  line-height: 23px;
+  font-weight: 700;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.ntitle a { color: inherit; text-decoration: none; }
+.ntitle a:hover { color: var(--accent-deep); }
+.nv {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.nangle {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+  background: #f8fafc;
+  border-left: 3px solid #cbd5e1;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.nm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; line-height: 1.5; color: var(--mute); }
+.nm .src { color: var(--mute); }
+.nfoot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: auto; padding-top: 6px; }
+.nfoot .copybtn { position: static; font-size: 11.5px; padding: 4px 9px; }
+.nacts { position: absolute; top: 8px; right: 8px; z-index: 3; display: flex; gap: 4px; }
+.nacts .act {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.55);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.nacts .act:hover { background: rgba(17, 24, 39, 0.82); }
+.nacts .act.on { color: #fbbf24; }
+@media (hover: none) { .gacts { opacity: 1; } }
+
+/* —— 重点游戏：字号 / 圆角对齐四页；排名挪到底栏 —— */
+.gcover { overflow: hidden; }
+.gcover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gbody { padding: 12px 14px; }
+.gbody h3 { font-size: 16px; line-height: 23px; }
+.gsum { font-size: 14px; line-height: 22px; min-height: 66px; }
+.gc.fresh .gsum { font-size: 14px; line-height: 22px; min-height: 44px; }
+.gpos { display: inline-block; margin-right: 5px; padding: 0 5px; border-radius: 4px; background: var(--gray-bg); color: var(--ink); font-family: var(--num); font-size: 11.5px; font-weight: 700; }
+
+/* —— 推特素材：字号 / 圆角对齐四页 —— */
+.soc-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.soc-card { border-radius: 12px; }
+.soc-hook { font-size: 16px; line-height: 23px; }
+.soc-sub { font-size: 14px; line-height: 22px; }
+.soc-src { font-size: 12px; }
+.soc-age { margin-left: auto; font-size: 12px; color: var(--mute); white-space: nowrap; }
+
+/* —— 窄屏 —— */
+@media (max-width: 1180px) {
+  .newsgrid, .soc-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .newsgrid, .soc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .today-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .newsgrid, .soc-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .today-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .today-col-body { gap: 12px; }
+  .today-col .today-card { border-radius: 12px; }
+  .today-col .today-card-title { font-size: 16px; }
+  .today-body { padding: 10px 12px 8px; }
+  .nbody { padding: 11px 12px; }
 }

@@ -142,6 +142,7 @@ function fakeTarget({ tagName = 'button', id = '', dataset = {}, classes = [], h
     href,
     matches: () => false,
     closest(sel) {
+      if ((sel === '[data-today-tab]' || sel === '.today-tab[data-today-tab]') && dataset.todayTab) return el;
       if (sel === '[data-today-act]' && dataset.todayAct) return el;
       if (sel === '[data-today-open]' && dataset.todayOpen) return el;
       if (sel === 'a[href]' && el.tagName === 'A' && href) return el;
@@ -366,13 +367,15 @@ await test('三线各取首条合格稿；缺时间/未过线不补位；跨线�
       origins: g.origins.map((o) => ({ line: o.line, id: o.id, title: todayTitleOf(o.line, o.row), url: o.row.url })),
     }));
   })()`);
-  assert.equal(groups.length, 1, '链接 + 事件应合并成一组');
+  assert.equal(groups.length, 4, '三线候选各自成组：G1 合并 + 3 条第二候选');
   assert.deepEqual(groups[0].lines, ['game', 'topic', 'social']);
   assert.equal(groups[0].origins.length, 3);
   assert.deepEqual(groups[0].origins.map((o) => o.title), ['共享游戏', '共享事件新闻', '社媒卖点']);
 
-  // 每线只取一条：第二候选不应出现在同一天的首选里
-  assert.ok(!groups[0].origins.some((o) => o.title === '第二游戏' || o.title === '第二选题' || o.title === '第二社媒'));
+  // 现在每线最多取 3 条：第二候选应在后面的组里，而不是被丢掉
+  const rest = groups.slice(1).map((g) => g.origins[0].title);
+  assert.deepEqual(rest, ['第二游戏', '第二选题', '第二社媒']);
+  assert.ok(!groups[0].origins.some((o) => o.title === '第二游戏'));
   // 缺采集时间、pass:false 的不参与
   assert.ok(!groups[0].origins.some((o) => o.title === '缺采集时间不应出现'));
 });
@@ -403,6 +406,36 @@ await test('合格稿不够时留空，不拿缺时间行凑数', () => {
     return todayPicksFor(rows, day, now).length;
   })()`);
   assert.equal(out, 0);
+});
+
+await test('3×3：每线最多 3 条、合计最多 9；跨榜折叠后空位由本线下一条补上', () => {
+  const out = pure.evalJson(`(() => {
+    const now = ${DEFAULT_NOW};
+    const mk = (line, i, extra = {}) => line === 'game'
+      ? { item_id: i, title: '游戏' + i, game_key: '游戏' + i, url: 'https://g.test/' + i, first_captured_at: '2026-12-18T01:00:00Z', pass: true, total: 80, ...extra }
+      : line === 'topic'
+        ? { item_id: i, title: '新闻' + i, url: 'https://t.test/' + i, first_captured_at: '2026-12-18T01:00:00Z', pass: true, total: 80, ...extra }
+        : { key: 's' + i, cn_hook: '素材' + i, title: '素材' + i, url: 'https://s.test/' + i, first_captured_at: '2026-12-18T01:00:00Z', ...extra };
+    const rows = { game: [1,2,3,4].map((i) => mk('game', i)), topic: [11,12,13,14].map((i) => mk('topic', i)), social: [21,22,23,24].map((i) => mk('social', i)) };
+    const day = { date: '2026-12-18', read: [], skipped: [], undo: [] };
+    const board = todayBoardFor(rows, day, now);
+    // 1) 一条跨榜共用：topic 第 2 条与 game 第 1 条同链接
+    const rows2 = JSON.parse(JSON.stringify(rows));
+    rows2.topic[1] = { ...rows2.topic[1], url: rows2.game[0].url };
+    const b2 = todayBoardFor(rows2, day, now);
+    return {
+      total: board.groups.length,
+      per: Object.fromEntries(Object.entries(board.byLine).map(([k, v]) => [k, v.length])),
+      // 2) all 视图：topic 首条折叠 → 应仍能补满 3 条
+      foldPer: Object.fromEntries(Object.entries(b2.byLine).map(([k, v]) => [k, v.length])),
+      foldIds: b2.byLine.game.map((g) => g.id),
+      dupInBoard: (() => { const ids = board.groups.map((g) => g.id); return ids.length !== new Set(ids).size; })(),
+    };
+  })()`);
+  assert.equal(out.total, 9);
+  assert.deepEqual(out.per, { game: 3, topic: 3, social: 3 });
+  assert.deepEqual(out.foldPer, { game: 3, topic: 3, social: 3 }, '被折叠的线要顺延补满 3 条');
+  assert.equal(out.dupInBoard, false, '同一 group 在所有列里只出现一次');
 });
 
 await test('同一事件不同链接也能合并；未合并时保持三条线', () => {
@@ -452,18 +485,90 @@ await test('默认无 hash 进今日重点：#today、标题唯一、无副标�
   }
 });
 
-await test('三线合并在首页只显示一张卡，保留多条线标签并标出多原文', async () => {
+await test('全部视图：三列各最多 3 条，跨榜折叠只显示一张，原线空位用下一条补上', async () => {
   const html = app.elements['view-today'].innerHTML;
-  assert.equal((html.match(/class="today-card"/g) || []).length, 1);
-  assert.match(html, /today-line game">重点游戏/);
-  assert.match(html, /today-line topic">重点新闻/);
-  assert.match(html, /today-line social">推特素材/);
-  assert.match(html, /3 篇原文/);
+  assert.equal((html.match(/class="today-card"/g) || []).length, 4, 'G1 折叠 + 第二游戏 + 第二选题 + 第二社媒');
+  assert.equal((html.match(/class="today-col /g) || []).length, 3);
+  assert.match(html, /today-col game/);
+  assert.match(html, /today-col topic/);
+  assert.match(html, /today-col social/);
   assert.match(html, /data-captured="2026-12-18T01:00:00Z"/);
-  assert.match(html, /class="today-origin"[^>]*>重点新闻 · 共享事件新闻/);
-  assert.match(html, /class="today-origin"[^>]*>推特素材 · 社媒卖点/);
+  // 标题 + 有效事实 + 分数 + 原文 + 收藏都在卡上
+  assert.match(html, /游戏结论：值得关注/);
+  assert.match(html, /today-score">88</);
+  assert.match(html, /class="today-orig-link"[^>]*href="https:\/\/example\.com\/shared-story\?utm_source=feed"[^>]*>原文 ↗</);
+  assert.match(html, /class="today-star"/);
   assert.doesNotMatch(html, /缺采集时间不应出现/);
   assert.doesNotMatch(html, /明天才抓到的游戏/);
+  // 全部视图中：G1 只出现一次（在游戏列），所以新闻列直排第二选题
+  assert.equal(html.split('data-today-open="game:101|topic:201|social:yt:one"').length - 1, 1);
+  assert.doesNotMatch(html, /共享事件新闻/, '折叠后的新闻同一题不再重复展示标题');
+  assert.doesNotMatch(html, /社媒卖点/);
+});
+
+await test('分线切换：新闻/素材各自的前三条（含与其它线共用的那道）', async () => {
+  app.click({ todayTab: 'topic' });
+  await flush();
+  await app.run('renderToday()');
+  let html = app.elements['view-today'].innerHTML;
+  assert.match(html, /today-grid single/);
+  assert.equal((html.match(/class="today-col /g) || []).length, 1);
+  assert.match(html, /共享事件新闻/);
+  assert.match(html, /第二选题/);
+  assert.doesNotMatch(html, /第二游戏/);
+  app.click({ todayTab: 'social' });
+  await flush();
+  await app.run('renderToday()');
+  html = app.elements['view-today'].innerHTML;
+  assert.match(html, /社媒卖点/);
+  assert.match(html, /第二社媒/);
+  assert.doesNotMatch(html, /第二选题/);
+  app.click({ todayTab: 'all' });
+  await flush();
+  await app.run('renderToday()');
+  assert.equal((app.elements['view-today'].innerHTML.match(/class="today-card"/g) || []).length, 4);
+});
+
+await test('今日卡片上图下文：有图用 16:9 懒加载封面，无图用文字封面；分数在封面左上；三条同构', async () => {
+  const out = pure.evalJson(`(() => {
+    const now = ${DEFAULT_NOW};
+    const row = (i) => ({ item_id: i, title: '图' + i, game_key: '图' + i, url: 'https://g.test/' + i, source_name: '来源' + i, first_captured_at: '2026-12-18T01:00:00Z', pass: true, total: 88 - i, image: 'https://img.test/' + i + '.jpg', verdict: '事实' + i });
+    const rows = { game: [row(1), row(2), { ...row(3), image: '' }], topic: [], social: [] };
+    const day = { date: '2026-12-18', read: [], skipped: [], undo: [] };
+    const board = todayBoardFor(rows, day, now);
+    return board.byLine.game.map((g) => todayCardHtml(g, { line: 'game' }));
+  })()`);
+  assert.equal(out.length, 3);
+  for (let i = 0; i < out.length; i++) {
+    const n = i + 1;
+    assert.match(out[i], /today-cover/, '有封面区');
+    assert.match(out[i], new RegExp('today-card-title">图' + n + '<'), '标题');
+    assert.match(out[i], new RegExp('today-fact">事实' + n + '</p>'), '有效摘要');
+    assert.match(out[i], new RegExp('today-score">' + (87 - i) + '<'), '分数');
+    assert.match(out[i], new RegExp('today-foot-src">来源' + n + '<'), '来源');
+    assert.ok(out[i].includes('today-orig-link') && out[i].includes('href="https://g.test/' + n + '"'), '原文链接');
+    assert.ok(out[i].includes('data-today-act="fav"'), '收藏');
+    assert.ok(out[i].includes('today-card-foot'));
+    assert.ok(/today-cover[\s\S]*today-score[\s\S]*today-body[\s\S]*today-card-title/.test(out[i]), '分数在封面左上、正文跟在封面之后');
+  }
+  // 前两条有图：16:9 懒加载、不带 referrer
+  for (let i = 0; i < 2; i++) {
+    assert.ok(out[i].includes('<img src="https://img.test/' + (i + 1) + '.jpg"'), '有图就出图');
+    assert.ok(out[i].includes('loading="lazy"') && out[i].includes('referrerpolicy="no-referrer"'));
+    assert.ok(!/today-cover tc-text/.test(out[i]), '有图不加文字封面 class');
+  }
+  // 第 3 条无图：来源 + 标题文字封面，不出 img、不出背景图
+  assert.ok(out[2].includes('today-cover tc-text'));
+  assert.ok(!/<img/.test(out[2]));
+  assert.ok(out[2].includes('tc-fb"><span class="tc-src">来源3</span><span class="tc-title">图3</span>'));
+  // 三条结构完全一致：首条没有多出的包裹层 / class（没有首条专属分支）
+  const norm = (h, n, sc) => h.replace(/<img [^>]*\/>\s*/g, '').replace(/\n[ \t]+\n/g, '\n').replace(new RegExp('图' + n, 'g'), '图X').replace(new RegExp('事实' + n, 'g'), '事实X').replace(new RegExp('来源' + n, 'g'), '来源X').replace(new RegExp('game:' + n, 'g'), 'game:X').replace(new RegExp('g\\.test/' + n, 'g'), 'g.test/N').replace(new RegExp('img\\.test/' + n, 'g'), 'img.test/N').replace(new RegExp('>' + sc + '<', 'g'), '>NN<');
+  assert.equal(norm(out[0], 1, 87), norm(out[1], 2, 86));
+  const third = norm(out[2], 3, 85).replace('today-cover tc-text', 'today-cover');
+  assert.equal(norm(out[1], 2, 86), third, '无图版只多一个 tc-text class，其余同构');
+  assert.ok(out[0].includes('image') === false, '卡片 HTML 不重复携带 image 字段名');
+  assert.ok(/today-cover/.test(cssSrc) && /aspect-ratio:\s*16\s*\/\s*9/.test(cssSrc), 'CSS 有 16:9 封面');
+  assert.ok(!/today-thumb/.test(cssSrc), 'CSS 不留旧的 today-thumb 规则');
 });
 
 await test('点击卡片打开详情抽屉，逐条原文展示链接与证据', async () => {
@@ -493,6 +598,74 @@ await test('点击卡片打开详情抽屉，逐条原文展示链接与证据',
   assert.match(app.elements.dfoot.innerHTML, /data-today-act="skip"/);
 });
 
+
+/* 真实事件分发：按 DOM 树（元素 + 祖先 + closest 语义）触发 document 上的 click 监听。 */
+function domChain(tag, dataset = {}, classes = [], parent = null, href = '') {
+  const el = { tagName: tag.toUpperCase(), dataset, classes, href, parent };
+  el.matches = (sel) => {
+    if (sel === '.today-tab[data-today-tab]') return classes.includes('today-tab') && !!dataset.todayTab;
+    if (sel === '[data-today-tab]') return !!dataset.todayTab;
+    if (sel === '[data-today-act]') return !!dataset.todayAct;
+    if (sel === '[data-today-open]') return !!dataset.todayOpen;
+    if (sel === 'a[href]') return el.tagName === 'A' && !!href;
+    return false;
+  };
+  el.closest = (sel) => { let n = el; while (n) { if (n.matches && n.matches(sel)) return n; n = n.parent || null; } return null; };
+  return el;
+}
+function dispatchDomClick(a, target) {
+  for (const fn of a.docListeners.click || []) fn({ target, preventDefault() {}, stopPropagation() {} });
+}
+
+await test('真实事件分发：点卡片正文不被 .today-grid[data-today-tab] 劫持；详情含图、星标/原文/分线各自独立', async () => {
+  const a = createApp({ initialHash: '#today', routes: fixtureRoutes() });
+  assert.ok(await waitFor(() => a.elements['view-today'].innerHTML.includes('today-card')));
+  await a.run('renderToday()');
+  const gid = a.run(`Array.from(TODAY_GROUPS.keys()).find(k => k.includes('game:101'))`) || a.run('Array.from(TODAY_GROUPS.keys())[0]');
+  assert.ok(gid);
+  const grid = domChain('div', { todayTab: 'all' }, ['today-grid']);
+  const article = domChain('article', { todayOpen: gid, todayLines: 'game' }, ['today-card'], grid);
+  const title = domChain('h3', {}, ['today-card-title'], article);
+  const tabBefore = a.run('state.todayTab');
+
+  // 1) 点标题正文：应打开详情（修复前会命中 grid 的 data-today-tab=all 并提前 return）
+  dispatchDomClick(a, title);
+  await flush();
+  assert.equal(a.run('state.todayTab'), tabBefore, '点正文不应切分线');
+  assert.ok(a.elements.drawer.classList.contains('on'), '点卡片正文应打开详情');
+  assert.ok(a.elements.drawer.classList.contains('today-mode'));
+  assert.ok(await waitFor(() => /<img/.test(a.elements.dscroll.innerHTML) && a.elements.dscroll.innerHTML.includes('img.invalid/g1.jpg')), '详情里有图时展示图片');
+  assert.match(a.elements.dscroll.innerHTML, /游戏结论：值得关注/);
+  a.run('closeDrawer()');
+
+  // 2) 点星标：只收藏，不再被 tab 分支拦截
+  const star = domChain('button', { todayAct: 'fav', group: gid }, ['today-star'], article);
+  dispatchDomClick(a, star);
+  await flush();
+  const favs = JSON.parse(a.storage.getItem('radar.today.fav.v1') || '{}');
+  assert.ok(favs[gid], '星标应写入收藏');
+  assert.ok(!a.elements.drawer.classList.contains('on'), '收藏不打开详情');
+  assert.match(a.elements['view-today'].innerHTML, /class="today-star on"/);
+
+  // 3) 点原文：不打开详情、不切分线（应由浏览器导航）
+  const link = domChain('a', {}, ['today-orig-link'], article, 'https://example.com/shared-story?utm_source=feed');
+  const linkText = domChain('span', {}, [], link);
+  dispatchDomClick(a, linkText);
+  await flush();
+  assert.ok(!a.elements.drawer.classList.contains('on'), '原文链接不应打开详情');
+  assert.equal(a.run('state.todayTab'), tabBefore);
+
+  // 4) 分线按钮：真正带 .today-tab 的按钮点击才切分线
+  const tab = domChain('button', { todayTab: 'topic' }, ['today-tab']);
+  dispatchDomClick(a, tab);
+  await flush();
+  assert.equal(a.run('state.todayTab'), 'topic');
+  await a.run('renderToday()');
+  assert.match(a.elements['view-today'].innerHTML, /today-grid single/);
+  assert.equal((a.elements['view-today'].innerHTML.match(/class="today-col /g) || []).length, 1);
+  assert.match(a.elements['view-today'].innerHTML, /today-col topic/);
+});
+
 await test('收藏只写 localStorage，出现在我的清单；撤销恢复', async () => {
   const gid = app.run(`Array.from(TODAY_GROUPS.keys())[0]`);
   app.click({ todayAct: 'fav', group: gid });
@@ -501,7 +674,7 @@ await test('收藏只写 localStorage，出现在我的清单；撤销恢复', a
   const favs = JSON.parse(app.storage.getItem('radar.today.fav.v1'));
   assert.ok(favs[gid]);
   assert.equal(favs[gid].origins.length, 3);
-  assert.match(app.elements['view-today'].innerHTML, /★ 已收藏/);
+  assert.match(app.elements['view-today'].innerHTML, /class="today-star on"/);
   assert.match(app.elements['view-today'].innerHTML, /data-today-act="undo"/);
   // 打开我的清单
   app.click({ todayAct: 'mine' });
@@ -519,7 +692,7 @@ await test('收藏只写 localStorage，出现在我的清单；撤销恢复', a
   await app.run('renderToday()');
   const favsAfter = JSON.parse(app.storage.getItem('radar.today.fav.v1') || '{}');
   assert.ok(!favsAfter[gid]);
-  assert.doesNotMatch(app.elements['view-today'].innerHTML, /★ 已收藏/);
+  assert.doesNotMatch(app.elements['view-today'].innerHTML, /class="today-star on"/);
   app.run(`state.todayMine = false`);
 });
 
@@ -545,7 +718,7 @@ await test('已读顺延三线到下一条，记录进我的清单历史，可�
   await app.run('renderToday()');
   const back = app.elements['view-today'].innerHTML;
   assert.match(back, /共享游戏/);
-  assert.equal((back.match(/class="today-card"/g) || []).length, 1);
+  assert.equal((back.match(/class="today-card"/g) || []).length, 4);
 });
 
 await test('跳过顺延但不进我的清单，可撤销；跨天后状态清空且重算', async () => {
@@ -566,7 +739,7 @@ await test('跳过顺延但不进我的清单，可撤销；跨天后状态清�
   assert.match(nextHtml, /明天才抓到的游戏/);
   assert.doesNotMatch(nextHtml, /共享游戏/);
   assert.equal((nextHtml.match(/class="today-card"/g) || []).length, 1);
-  assert.equal((nextHtml.match(/class="today-blank"/g) || []).length, 2);
+  assert.doesNotMatch(nextHtml, /class="today-blank"/);
   const day2 = JSON.parse(app.storage.getItem('radar.today.v1'));
   assert.equal(day2.date, '2026-12-19');
   assert.deepEqual(day2.read, []);
@@ -593,12 +766,12 @@ await test('collector 缺失/未过线时留空对应线，不出现缺时间稿
       'data/stats.json': { generated_at: '', items: 1, scored: 1 },
     },
   });
-  const ok = await waitFor(() => partial.elements['view-today'].innerHTML.includes('today-blank'));
+  const ok = await waitFor(() => partial.elements['view-today'].innerHTML.includes('today-empty'));
   await partial.run('renderToday()');
   assert.ok(ok);
   const html = partial.elements['view-today'].innerHTML;
   assert.equal((html.match(/class="today-card"/g) || []).length, 0);
-  assert.equal((html.match(/class="today-blank"/g) || []).length, 3);
+  assert.equal((html.match(/class="today-empty"/g) || []).length, 1, '没料就明说，不凑数也不画空卡');
   assert.doesNotMatch(html, /只有发布时间|未过门槛/);
 });
 
@@ -632,9 +805,9 @@ await test('某一路异步加载失败（social 404）不拖垮另外两路', a
   assert.ok(ok, 'social 404 时今日页仍应渲染另外两路');
   const html = broken.elements['view-today'].innerHTML;
   assert.match(html, /共享游戏/);
-  assert.match(html, /共享事件新闻/);
+  assert.match(html, /第二选题/);
+  assert.doesNotMatch(html, /today-col social/);
   assert.doesNotMatch(html, /社媒卖点/);
-  assert.match(html, /today-blank[^>]*data-today-line="social"/);
   assert.ok(broken.requested.includes('data/social-48.json'));
 });
 
@@ -652,7 +825,7 @@ await test('localStorage 读写全失败时降级到内存，不抛错且收藏/
   failing.click({ todayAct: 'fav', group: gid });
   await flush();
   await failing.run('renderToday()');
-  assert.match(failing.elements['view-today'].innerHTML, /★ 已收藏/);
+  assert.match(failing.elements['view-today'].innerHTML, /class="today-star on"/);
   failing.click({ todayAct: 'skip', group: gid });
   await flush();
   await failing.run('renderToday()');
@@ -661,6 +834,36 @@ await test('localStorage 读写全失败时降级到内存，不抛错且收藏/
   await flush();
   await failing.run('renderToday()');
   assert.match(failing.elements['view-today'].innerHTML, /共享游戏/);
+});
+
+
+await test('有效事实：素材带真实播放量与平台；游戏带发售状态；复述标题的摘要不用', async () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const f1 = a.run(`todayFactOf('social', { title: '某游戏新预告', cn_hook: '某游戏新预告', platform: 'bilibili', plays: 20182, why: '某游戏新预告' })`);
+  assert.match(f1, /B站/);
+  assert.match(f1, /2\.0 万/);
+  assert.ok(!/^某游戏新预告/.test(f1));
+  const f2 = a.run(`todayFactOf('game', { game_key: '某游戏', title: '某游戏公布', verdict: '玩家期待已久', stage_label: '尚未发售' })`);
+  assert.match(f2, /尚未发售/);
+  const f3 = a.run(`todayFactOf('topic', { title: '《某游戏》公布', verdict: '《某游戏》公布', summary: '官方同时放出了实机演示和发售窗口' })`);
+  assert.match(f3, /实机演示/);
+  const f4 = a.run(`todayFactOf('social', { title: '某游戏新预告', platform: 'youtube', plays: 3200, why: '预告片里的变身画面' })`);
+  assert.match(f4, /YouTube/);
+  assert.match(f4, /3200 播放/);
+});
+
+await test('游戏有效事实：内部 stage 不外露，优先平台/发售，缺则从摘要补一句', async () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const freshRow = a.run(`todayFactOf('game', { game_key: '星际小店', title: '《星际小店》正式公布', verdict: '五人小团队做的太空模拟经营', summary: '《星际小店》预计 2027 年登陆 Steam 与 Switch。', stage: 'fresh', stage_label: '' })`);
+  assert.ok(!/\bfresh\b/.test(freshRow), '不能出现内部字段 fresh：' + freshRow);
+  assert.match(freshRow, /创意新游/);
+  assert.match(freshRow, /Steam/);
+  assert.match(freshRow, /2027/);
+  const withRelease = a.run(`todayFactOf('game', { game_key: '某游戏', title: '某游戏新作', verdict: '经典世界观回归，将于 2026 年 8 月 20 日登陆 PS5 与 PC', summary: '其他', stage: 'upcoming' })`);
+  assert.match(withRelease, /PS5/);
+  const onlyStage = a.run(`todayFactOf('game', { game_key: '某游戏', title: '某游戏公布', verdict: '玩家期待已久', stage: 'surge' })`);
+  assert.match(onlyStage, /黑马/);
+  assert.ok(!/surge/.test(onlyStage));
 });
 
 /* ---------------- 结果 ---------------- */

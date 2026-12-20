@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, writeSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { llmConfig, type LlmConfig } from './config.ts';
 import { postJson } from './fetch.ts';
 
@@ -525,6 +527,30 @@ export function formatUsageSummary(report: UsageReport = usageSnapshot()): strin
 }
 
 let summaryEmitted = false;
+/** 最近一次最终失败的原始错误文本（给故障告警判断「额度不足」用，不打日志）。 */
+let lastErrorDetail = '';
+
+/** 本轮（一次 CLI 进程）的用量落一行 jsonl，供故障告警做 token 异常比较。 */
+function appendUsageLog(): void {
+  if (!stats.calls) return;
+  try {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(
+      join(dir, 'usage-log.jsonl'),
+      JSON.stringify({
+        at: new Date().toISOString(),
+        run: process.env.GITHUB_RUN_ID || null,
+        calls: stats.calls,
+        failures: stats.failures,
+        total: stats.promptTokens + stats.completionTokens,
+        quota: /insufficient|quota|余额|额度|balance|欠费/i.test(lastErrorDetail),
+      }) + '\n'
+    );
+  } catch {
+    /* 写账本失败不影响主流程 */
+  }
+}
 
 /** 把北京时间用量汇总写到 stderr（Actions 日志可见）并追加到 GITHUB_STEP_SUMMARY（如有）。 */
 export function flushUsageSummary(): string {
@@ -532,6 +558,7 @@ export function flushUsageSummary(): string {
   const text = formatUsageSummary();
   if (!text) return '';
   summaryEmitted = true;
+  appendUsageLog();
   try {
     writeSync(2, `${text}\n`);
   } catch {
@@ -614,6 +641,7 @@ export async function chat(user: string, opts: ChatOpts = {}): Promise<string> {
       // 只有最终放弃时才记一次失败：一次重试后成功不该在日报里留下「失败」。
       if (!isRetryable(res.status) || attempt >= MAX_RETRIES) {
         recordFinalFailure(meta);
+        lastErrorDetail = String(detail || '');
         throw new Error(`LLM ${res.status}: ${detail}`);
       }
       const wait = retryAfterMs(res.retryAfter) ?? BACKOFF_MS[attempt];

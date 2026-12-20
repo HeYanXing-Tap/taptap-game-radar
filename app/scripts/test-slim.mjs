@@ -330,12 +330,11 @@ await test('缺失时间：不出现 NaN/undefined/采集字样，仍渲染简�
     } }],
   })`);
   assert.match(card, /无时间无摘要/);
-  assert.ok(!card.includes('<p'), '卡片不应再渲染副描述段落');
+  assert.match(card, /<p class="today-fact">DETAIL_ONLY_VERDICT<\/p>/, '卡片上要有一句标题之外的有效事实');
+  assert.ok(!card.includes('DETAIL_ONLY_SUMMARY') && !card.includes('DETAIL_ONLY_ANGLE'), '摘要/角度留在抽屉，卡片不摊开');
   assert.ok(!/undefined|NaN|Invalid|采集/.test(card), card);
-  assert.ok(!card.includes('DETAIL_ONLY_'), card);
   assert.match(card, /data-today-act="fav"/);
-  assert.match(card, /data-today-act="read"/);
-  assert.match(card, /data-today-act="skip"/);
+  assert.doesNotMatch(card, /data-today-act="(read|skip)"/, '已读/跳过仍在详情抽屉');
   assert.match(card, /data-captured=""/);
   const drawer = pure.run(`todayDrawerHtml({
     id: 'topic:9', lines: ['topic'],
@@ -382,16 +381,19 @@ await test('卡片：无副描述、按钮移到底部操作行、中文标题�
   const html = app.elements['view-today'].innerHTML;
   assert.equal((html.match(/class="today-card"/g) || []).length, 3);
   assert.ok(!html.includes('today-card-sum'));
-  assert.ok(!/GAME_VERDICT_SECRET|GAME_SUMMARY_SECRET|TOPIC_VERDICT_SECRET|TOPIC_SUMMARY_SECRET|TOPIC_RISK_SECRET|SOCIAL_WHY_SECRET|SOCIAL_TWEET_SECRET|SOCIAL_TIP_SECRET/.test(html));
+  assert.ok(!/GAME_SUMMARY_SECRET|TOPIC_SUMMARY_SECRET|TOPIC_RISK_SECRET|SOCIAL_TWEET_SECRET|SOCIAL_TIP_SECRET/.test(html));
   assert.ok(!html.includes('ゼルダ'), '卡片不应显示日文原名');
   assert.match(html, /《塞尔达传说》新作公布/);
   assert.match(html, /一日中文选题标题/);
   assert.match(html, /一日社媒中文卖点/);
-  assert.ok(!html.includes('<p'), '卡片页面不应有副描述 <p>');
-  // 3 个按钮不在 today-card-top 里，而在底部操作行
+  // 现在卡片必须有一句有效事实（<p class="today-fact">），而摘要/角度/风险仍在抽屉里
+  assert.match(html, /class="today-fact"/);
+  // 卡片只带一句有效事实（verdict / why），摘要、角度、风险、推文草稿仍在抽屉里
+  assert.ok(!/GAME_SUMMARY_SECRET|TOPIC_SUMMARY_SECRET|TOPIC_RISK_SECRET|SOCIAL_TWEET_SECRET|SOCIAL_TIP_SECRET/.test(html));
+  // 卡片底栏只留 来源 + 原文 + ☆（已读/跳过在抽屉）
   const card = html.slice(html.indexOf('<article class="today-card"'), html.indexOf('</article>') + 10);
-  assert.ok(!/today-card-top[\s\S]*data-today-act/.test(card.slice(0, card.indexOf('today-card-body'))), '标题上方不应塞 3 个按钮');
-  assert.match(card, /today-card-foot[\s\S]*today-acts[\s\S]*data-today-act="fav"[\s\S]*data-today-act="read"[\s\S]*data-today-act="skip"/);
+  assert.match(card, /today-card-foot[\s\S]*today-foot-src[\s\S]*today-orig-link[\s\S]*data-today-act="fav"/);
+  assert.doesNotMatch(card, /data-today-act="(read|skip)"/);
 });
 
 await test('详情保留副描述/证据，并保留日文原名；单条不重复标题', async () => {
@@ -413,18 +415,22 @@ await test('详情保留副描述/证据，并保留日文原名；单条不重�
   assert.match(app.elements.dfoot.innerHTML, /data-today-act="skip"/);
 });
 
-await test('多原文合并：额外原文标题去重，不重复主标题', () => {
-  const card = pure.run(`todayCardHtml({
+await test('多原文合并：该线卡片只展示自己那一篇，其它原文进抽屉且标题去重', () => {
+  const group = `{
     id: 'game:1|topic:2', lines: ['game', 'topic'],
     origins: [
       { line: 'game', id: 'game:1', row: { game_key: '同名标题', url: 'https://example.com/1' } },
       { line: 'topic', id: 'topic:2', row: { title: '同名标题', url: 'https://example.com/2' } },
       { line: 'topic', id: 'topic:3', row: { title: '另一篇标题', url: 'https://example.com/3' } },
     ],
-  })`);
-  assert.equal((card.match(/class="today-origin"/g) || []).length, 1);
-  assert.match(card, /另一篇标题/);
-  assert.ok(!card.includes('重点新闻 · 同名标题'));
+  }`;
+  const card = pure.run(`todayCardHtml(${group}, { line: 'game', index: 0 })`);
+  assert.equal((card.match(/class="today-card-title"/g) || []).length, 1);
+  assert.match(card, /同名标题/);
+  assert.ok(!card.includes('另一篇标题'), '卡片只展示该线主原文');
+  const drawer = pure.run(`todayDrawerHtml(${group})`);
+  assert.match(drawer, /另一篇标题/);
+  assert.ok(!drawer.includes('重点新闻 · 同名标题'));
 });
 
 /* ---------------- 交互：主要操作可用 ---------------- */
@@ -435,7 +441,7 @@ await test('主要操作：卡片收藏写入我的清单，撤销可用', async
   await flush();
   assert.ok(JSON.parse(app.storage.getItem('radar.today.fav.v1'))[gid]);
   await app.run('renderToday()');
-  assert.match(app.elements['view-today'].innerHTML, /★ 已收藏/);
+  assert.match(app.elements['view-today'].innerHTML, /class="today-star on"/);
   app.click({ todayAct: 'mine' });
   await flush();
   await app.run('renderToday()');

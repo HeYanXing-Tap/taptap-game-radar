@@ -102,6 +102,14 @@ node scripts/merge-sources.mjs --check  # 信源清单校验
   - **推特素材（social）**：`social-24/48/72.json`；配额、去重、`is_mainstream_aaa` 降权、`cn_exclusive` 等都在 `social.ts`。
   - **飞书订阅早报**：`notify.ts`；**不要动 notify 的隐私逻辑**（邮箱哈希、脱敏日志、扫描测试）。
 - 最近改动（倒序）：
+  - 12-20 12:40 返修（未提交）：零产出按线独立、严格更新的有效快照计次（10:00→09:00→10:00 只算一次）；失败/cancelled 不计 0 也不恢复，只认同模式明确 success；主站超时与 social 缺失分开报；缺证据不恢复旧故障；checkSite 校验结构；今日摘要 stage 中文化、优先平台/发售事实（不再露 fresh）。test-alerts 74、test-today 23。
+  - 12-20 13:04 返修（未提交）：`countOf*` 缺快照/坏结构返回 `null`（不再 `?? 0`），periodic 与 afterRun 共用 `zeroSnapsOf`（有效时间 + 非负整数才建快照）；端到端模拟 stats 有时间+topic 缺两轮 → 未知不计、后补同时间真空榜只计 1、独立正常线继续，afterRun 部分 counts 同理。test-alerts 84。
+  - 12-20 16:20（未提交）最终设计定稿（取代 13:31 的纯文字版）：今日 3×3 与重点新闻改成与游戏/推文一致的「上图下文」卡（今日 3 列、新闻 4 列，窄屏降列）；16:9 懒加载封面、无图/图裂用「来源+标题」文字封面；四页统一左上分数角标（10px / 高 24 / Arial 14 700 / 圆角 6）、标题 16/23、摘要 14/22、来源 12、圆角 12、间距 16；操作按钮不压文字，游戏排名移到底栏；保留全部原交互与默认排序；test-today 24、test-slim 10、npm test 353、其余 14 个离线脚本全绿。
+  - 12-20 13:45（未提交）：修今日重点点击故障——tab 分支改只认 `.today-tab[data-today-tab]`（不再命中 `.today-grid[data-today-tab]`），补真实 DOM 链点击回归；test-today 24。
+  - 12-20 13:31（未提交）：今日重点 3×3 定稿为**纯文字紧凑列表**（方案 B）——全部/分线/手机三端都不出封面、缩略图或占位，三条同构；标题/有效摘要/分数/来源/原文/收藏照旧，详情抽屉图片保留；删 `.today-cover`/`.today-thumb` 样式与首条分支；test-today 23、test-slim 10。
+  - 12-20（未提交工作区）今日重点 3×3（游戏/新闻/素材各 ≤3，合计 ≤9，首条配图、全部/分线切换、跨榜折叠补位，只收北京时间当天首次抓到）；
+  - 12-20（未提交工作区）飞书故障私信：`src/alerts.ts`、独立 `watchdog.yml`（每小时 + daily 完成后的 workflow_run，单写者，状态存独立 JSON/缓存，不碰 radar-db）；daily 只在发布后写 `alert-signal` artifact；只发 `ALERT_EMAIL`（新 secret，可选），缺配置静默；`llm.ts` 写 usage-log；
+  - 12-20（未提交工作区）B站作品线索通用规则 + social→items 桥（social_items 里的原创/发布线索可进 game 预筛/评分；保留出处/首次采集/按原链接幂等）；体检跨线同链接改为提示；
   - 12-18 外部 agent 的 4 个 PR（#1 口吻清洗覆盖 1/3/7/14 天 + job summary 报待复核；#2 `--ids` 严格校验、独立 score 默认限额修复；#3 空库预览用已下载看板 + 站内封面；#4 发布前按运行模式做数据门禁）
   - 12-17 口吻重做（`prompts/voice.md` 共享；`angle` 加「可以考虑这样写：」；`polish.ts` 存量清洗 263+40 条）
   - 12-17 架构效率：预筛前移、两处窗口去重、cluster 并发、导出不再联网（`prefetch-export`）
