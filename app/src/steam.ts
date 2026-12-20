@@ -354,13 +354,27 @@ export async function hypeRank(appid: string | number | null | undefined): Promi
  * 榜单本来每 6 小时才变一次，一次拉两张表、上千个 appid 直接查表即可。
  */
 export async function hypeAll(): Promise<Map<string, HypeHit>> {
-  const out = new Map<string, HypeHit>();
   const h = await loadHype();
-  if (!h) return out;
+  if (!h) return new Map();
+  return hypeMapOf(h);
+}
+
+function hypeMapOf(h: { wish: Map<string, number>; coming: Map<string, number> }): Map<string, HypeHit> {
+  const out = new Map<string, HypeHit>();
   for (const id of new Set([...h.wish.keys(), ...h.coming.keys()])) {
     out.set(id, { wish: h.wish.get(id) ?? null, coming: h.coming.get(id) ?? null });
   }
   return out;
+}
+
+/**
+ * 只读当前内存里的 Steam 榜单缓存：不联网、不等待，无缓存或已过期（6 小时）返回 undefined。
+ * 本地预览接口用它——一次页面请求不能被 Steam 抓取卡住；undefined 时 buildPools 会退回
+ * facts 里的榜单片段（与榜单没拉到时的旧行为一致）。
+ */
+export function hypeCached(): Map<string, HypeHit> | undefined {
+  if (!hypeCache || Date.now() - hypeCache.at >= 6 * 3_600_000) return undefined;
+  return hypeMapOf(hypeCache);
 }
 
 /** 拼进 facts 的片段（池子按这两个短语回读名次）。 */

@@ -1850,22 +1850,41 @@ function todaySaveFavs(map) {
 }
 /**
  * 收藏的稳定匹配：group.id 是「全部原文 ID 按加入顺序拼接」——后续导出补一个跨榜出处、
- * 或来源顺序变化，id 就变了。这里先按 id 精确找，再退回「共享任一原文 ID」的已有收藏；
- * 命中时同时返回旧键，删除/撤销都用旧键，避免原卡片显示未收藏、再点又存一份快照。
+ * 或来源顺序变化，id 就变了。这里先按 id 精确找，再退回「共享任一原文 ID」的已有收藏。
+ * 返回**全部**命中的旧键：A、B 分别收藏过、之后合并成一张卡时，取消要一次清掉两条，
+ * 否则删一条另一条仍命中，星标灭不掉。
  */
-function todayFavEntryFor(group, favs) {
+function todayFavEntriesFor(group, favs) {
   const map = favs || todayFavs();
-  if (!group) return null;
+  if (!group) return [];
+  const out = [];
+  const seen = new Set();
   const key = String(group.id || '');
-  if (key && map[key]) return [key, map[key]];
+  if (key && map[key]) { out.push([key, map[key]]); seen.add(key); }
   const ids = new Set((Array.isArray(group.origins) ? group.origins : []).map((o) => o && String(o.id || '')).filter(Boolean));
-  if (!ids.size) return null;
+  if (!ids.size) return out;
   for (const k of Object.keys(map)) {
+    if (seen.has(k)) continue;
     const snap = map[k];
     const origins = snap && Array.isArray(snap.origins) ? snap.origins : [];
-    if (origins.some((o) => o && ids.has(String(o.id || '')))) return [k, snap];
+    if (origins.some((o) => o && ids.has(String(o.id || '')))) out.push([k, snap]);
   }
-  return null;
+  return out;
+}
+function todayFavEntryFor(group, favs) {
+  const all = todayFavEntriesFor(group, favs);
+  return all.length ? all[0] : null;
+}
+/** 把命中的收藏全删掉，并返回可一次撤销的批量记录（旧键 → 原快照）。 */
+function todayRemoveFavHits(hits, favs) {
+  const snapshots = {};
+  const ids = [];
+  for (const [k, snap] of hits) {
+    delete favs[k];
+    snapshots[k] = snap;
+    ids.push(k);
+  }
+  return { type: 'fav', op: 'remove', ids, snapshots, id: ids[0], snapshot: snapshots[ids[0]] };
 }
 function todayReadLog() {
   const v = todayJsonGet(TODAY_READ_KEY, {});
@@ -1958,7 +1977,10 @@ function todayUndoAction(now = Date.now()) {
   if (entry.type === 'fav') {
     const favs = todayFavs();
     if (entry.op === 'add') delete favs[entry.id];
-    else if (entry.snapshot) favs[entry.id] = entry.snapshot;
+    else if (entry.snapshots && typeof entry.snapshots === 'object') {
+      // 新格式：一次撤销恢复整批原键与原快照（A、B 分别收藏后合并取消的情况）
+      for (const [k, snap] of Object.entries(entry.snapshots)) favs[k] = snap;
+    } else if (entry.snapshot) favs[entry.id] = entry.snapshot; // 旧单键撤销记录
     todaySaveFavs(favs);
   } else if (entry.type === 'read') {
     const ids = Array.isArray(entry.ids) ? entry.ids : [];
@@ -1989,12 +2011,11 @@ function todayApplyAction(act, groupId, opts = {}) {
   const ids = group.origins.map((o) => o.id).filter(Boolean);
   if (act === 'fav') {
     const favs = todayFavs();
-    const hit = todayFavEntryFor(group, favs);
-    if (hit) {
-      const [hitKey, snap] = hit;
-      delete favs[hitKey];
+    const hits = todayFavEntriesFor(group, favs);
+    if (hits.length) {
+      const undo = todayRemoveFavHits(hits, favs);
       todaySaveFavs(favs);
-      todayPushUndo(day, { type: 'fav', op: 'remove', id: hitKey, snapshot: snap });
+      todayPushUndo(day, undo);
       toast('已取消收藏 · 可撤销');
     } else {
       favs[group.id] = todaySnapshot(group);
@@ -2007,12 +2028,11 @@ function todayApplyAction(act, groupId, opts = {}) {
   }
   if (act === 'unfav') {
     const favs = todayFavs();
-    const hit = todayFavEntryFor(group, favs);
-    if (!hit) return false;
-    const [hitKey, snap] = hit;
-    delete favs[hitKey];
+    const hits = todayFavEntriesFor(group, favs);
+    if (!hits.length) return false;
+    const undo = todayRemoveFavHits(hits, favs);
     todaySaveFavs(favs);
-    todayPushUndo(day, { type: 'fav', op: 'remove', id: hitKey, snapshot: snap });
+    todayPushUndo(day, undo);
     todayJsonSet(TODAY_DAY_KEY, day);
     toast('已移除 · 可撤销');
     return true;

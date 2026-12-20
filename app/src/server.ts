@@ -5,7 +5,7 @@ import { APP_ROOT, PORT } from './config.ts';
 import { board, itemDetail } from './pipeline.ts';
 import { computeHeat } from './cluster.ts';
 import { buildGameDoc, buildGameFocus } from './export.ts';
-import { hypeAll } from './steam.ts';
+import { hypeCached } from './steam.ts';
 import { rising } from './snapshots.ts';
 import { getDigest, listDigests } from './digest.ts';
 import { allSources } from './sources.ts';
@@ -52,8 +52,9 @@ function stats(): Record<string, unknown> {
   };
 }
 
-export function serve(): void {
-  const server = createServer(async (req, res) => {
+/** 只建 HTTP server、不 listen：离线测试可以在随机端口起一个，检查接口不联网、不写库。 */
+export function createRadarServer() {
+  return createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     const path = url.pathname;
 
@@ -74,7 +75,8 @@ export function serve(): void {
 
       // 本地今日页：与静态导出 game-14.json 相同的四池结果（含 fresh）。只读，不写 pool_seen。
       if (path === '/api/game-doc') {
-        return json(res, 200, { radar: 'game', days: 14, ...buildGameDoc(await hypeAll(), { write: false }) });
+        // 不许等 Steam 联网：只用内存里未过期的榜单缓存；没有就立刻返回（池子退回 facts 里的榜单片段）。
+        return json(res, 200, { radar: 'game', days: 14, ...buildGameDoc(hypeCached(), { write: false }) });
       }
 
       if (path === '/api/hot') {
@@ -135,7 +137,10 @@ export function serve(): void {
       json(res, 500, { error: e instanceof Error ? e.message : String(e) });
     }
   });
+}
 
+export function serve(): void {
+  const server = createRadarServer();
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`\n  游戏资讯雷达  →  http://127.0.0.1:${PORT}\n`);
   });

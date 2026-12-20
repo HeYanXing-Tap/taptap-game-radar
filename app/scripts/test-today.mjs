@@ -958,6 +958,58 @@ await test('PR#5 #11: 收藏按已有出处匹配，跨榜加出处/顺序变化
   assert.equal(Object.keys(after).length, 0, '再点收藏应移除旧键快照，而不是新增一份');
 });
 
+await test('PR#5 二审 #2: A、B 分别收藏后合并一张，取消一次清空全部匹配并熄星；撤销一次恢复整批原键与快照，不误删无关收藏', () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const before = a.evalJson(`(() => {
+    const gA = { id: 'gA', lines: ['game'], origins: [{ line: 'game', id: 'gA', row: { title: '游戏 A', url: 'https://example.com/a', source_name: 'S' } }] };
+    const gB = { id: 'tB', lines: ['topic'], origins: [{ line: 'topic', id: 'tB', row: { title: '选题 B', url: 'https://example.com/b', source_name: 'T' } }] };
+    const gU = { id: 'u1', lines: ['social'], origins: [{ line: 'social', id: 'u1', row: { title: '无关', url: 'https://example.com/u', source_name: 'X' } }] };
+    todaySaveFavs({
+      [gA.id]: todaySnapshot(gA),
+      [gB.id]: todaySnapshot(gB),
+      [gU.id]: todaySnapshot(gU),
+    });
+    globalThis.__merged = { id: 'gA|tB', lines: ['game', 'topic'], origins: [gA.origins[0], gB.origins[0]] };
+    return todayFavs();
+  })()`);
+  assert.deepEqual(Object.keys(before).sort(), ['gA', 'tB', 'u1']);
+
+  const removed = a.evalJson(`(() => {
+    todayApplyAction('fav', globalThis.__merged.id, { group: globalThis.__merged });
+    const after = todayFavs();
+    const card = todayCardHtml(globalThis.__merged, { favs: after });
+    return { keys: Object.keys(after), starOn: /class="today-star on"/.test(card), pressed: card.includes('aria-pressed="true"') };
+  })()`);
+  assert.deepEqual(removed.keys, ['u1'], '应一次清掉 A、B 两条匹配收藏，只留无关收藏');
+  assert.ok(!removed.starOn && !removed.pressed, '合并卡的星标必须熄灭');
+  assert.ok(a.evalJson('todayFavs()')['u1'], '无关收藏必须原样保留');
+
+  const undone = a.evalJson(`(() => { todayApplyAction('undo'); return { favs: todayFavs(), undoLeft: (todayDayState(Date.now()).undo || []).length }; })()`);
+  const canonFavs = (o) => JSON.stringify(Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]])));
+  assert.equal(canonFavs(undone.favs), canonFavs(before), '撤销一次应恢复整批原键与原快照');
+  assert.equal(undone.undoLeft, 0);
+  const still = a.evalJson(`(() => { const card = todayCardHtml(globalThis.__merged, { favs: todayFavs() }); return /class="today-star on"/.test(card); })()`);
+  assert.ok(still, '恢复后合并卡重新显示已收藏');
+});
+
+await test('PR#5 二审 #2b: 旧版单键撤销记录（{id,snapshot}）仍能恢复；撤销不误删无关收藏', () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const ok = a.evalJson(`(() => {
+    const g = { id: 'old1', lines: ['game'], origins: [{ line: 'game', id: 'old1', row: { title: '旧记录', url: 'https://example.com/old', source_name: 'S' } }] };
+    const snap = todaySnapshot(g);
+    todaySaveFavs({ unrelated: todaySnapshot({ id: 'unrelated', lines: ['topic'], origins: [{ line: 'topic', id: 'unrelated', row: { title: '无关', url: 'https://example.com/un', source_name: 'T' } }] }) });
+    const day = todayDayState(Date.now());
+    todayPushUndo(day, { type: 'fav', op: 'remove', id: 'old1', snapshot: snap });
+    todayJsonSet(TODAY_DAY_KEY, day);
+    todayApplyAction('undo');
+    const favs = todayFavs();
+    return { old: !!favs.old1, oldId: favs.old1 && favs.old1.id, unrelated: !!favs.unrelated, n: Object.keys(favs).length };
+  })()`);
+  assert.ok(ok.old && ok.oldId === 'old1', '旧单键记录应恢复');
+  assert.ok(ok.unrelated, '无关收藏不得被误删');
+  assert.equal(ok.n, 2);
+});
+
 /* ---------------- 结果 ---------------- */
 console.log(`\n${passed} 通过 / ${failures.length} 失败`);
 if (failures.length) {
