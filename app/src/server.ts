@@ -4,7 +4,8 @@ import { join, extname } from 'node:path';
 import { APP_ROOT, PORT } from './config.ts';
 import { board, itemDetail } from './pipeline.ts';
 import { computeHeat } from './cluster.ts';
-import { buildGameFocus } from './export.ts';
+import { buildGameDoc, buildGameFocus } from './export.ts';
+import { hypeAll } from './steam.ts';
 import { rising } from './snapshots.ts';
 import { getDigest, listDigests } from './digest.ts';
 import { allSources } from './sources.ts';
@@ -69,6 +70,11 @@ export function serve(): void {
           days,
           entries: board(radar, { days, limit, onlyPassing: !all }),
         });
+      }
+
+      // 本地今日页：与静态导出 game-14.json 相同的四池结果（含 fresh）。只读，不写 pool_seen。
+      if (path === '/api/game-doc') {
+        return json(res, 200, { radar: 'game', days: 14, ...buildGameDoc(await hypeAll(), { write: false }) });
       }
 
       if (path === '/api/hot') {

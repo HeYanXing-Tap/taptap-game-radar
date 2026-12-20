@@ -1218,12 +1218,15 @@ body.drawer-open { overflow: hidden; }
 body.compact .row { padding-top: 10px; padding-bottom: 10px; }
 body.compact .row .v,
 body.compact .row .a,
+body.compact .ncard .nv,
+body.compact .ncard .nangle,
 body.compact .gc .gsum,
 body.compact .gtags,
 body.compact .focustag,
 body.compact .stage,
 body.compact .watchtag { display: none; }
 body.compact .row .b h3 { font-size: 14.5px; }
+body.compact .ncard .ntitle { font-size: 14.5px; }
 body.compact .gc .gcover { aspect-ratio: auto; height: 62px; }
 body.compact .gc .gph, body.compact .gc .gnc { display: none; }
 body.compact .gbody { padding: 10px 12px 12px; }

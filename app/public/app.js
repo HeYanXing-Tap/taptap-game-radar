@@ -1426,10 +1426,9 @@ const TODAY_GROUPS = new Map();
 
 // localStorage 不可用（隐私模式 / 配额满 / 被禁用）时退回内存，页面功能不崩。
 function todayStorageGet(key) {
-  let raw = null;
-  try { raw = localStorage.getItem(key); } catch {}
-  if (raw == null && TODAY_MEM.has(key)) return TODAY_MEM.get(key);
-  return raw;
+  // 先看内存回退：写 localStorage 失败（配额满但旧值仍可读）时，内存里的才是最新值。
+  if (TODAY_MEM.has(key)) return TODAY_MEM.get(key);
+  try { return localStorage.getItem(key); } catch { return null; }
 }
 function todayStorageSet(key, val) {
   const text = String(val);
@@ -1617,16 +1616,24 @@ function todaySelectCandidates(rowsByLine, dayState, now = Date.now()) {
 function todayGroupPicks(picks) {
   const groups = [];
   for (const p of picks) {
-    let g = null;
-    for (const x of groups) {
-      if ([...p.links].some((k) => x.linkKeys.includes(k)) || [...p.events].some((k) => x.eventKeys.includes(k))) {
-        g = x;
-        break;
-      }
-    }
-    if (!g) {
+    const hits = groups.filter((x) =>
+      [...p.links].some((k) => x.linkKeys.includes(k)) || [...p.events].some((k) => x.eventKeys.includes(k)));
+    let g;
+    if (!hits.length) {
       g = { id: '', lines: [], origins: [], linkKeys: [], eventKeys: [] };
       groups.push(g);
+    } else {
+      g = hits[0];
+      // 一个候选同时连到多个已有组（如社媒原链接指 A、备用链接指 B）：全部并进一组，
+      // 不能只加入第一个、让另一个组继续作为重复卡片展示。
+      for (const other of hits.slice(1)) {
+        for (const o of other.origins) if (!g.origins.includes(o)) g.origins.push(o);
+        for (const line of other.lines) if (!g.lines.includes(line)) g.lines.push(line);
+        for (const k of other.linkKeys) if (!g.linkKeys.includes(k)) g.linkKeys.push(k);
+        for (const k of other.eventKeys) if (!g.eventKeys.includes(k)) g.eventKeys.push(k);
+        const at = groups.indexOf(other);
+        if (at >= 0) groups.splice(at, 1);
+      }
     }
     g.origins.push(p);
     if (!g.lines.includes(p.line)) g.lines.push(p.line);
@@ -1841,6 +1848,25 @@ function todayFavs() {
 function todaySaveFavs(map) {
   return todayJsonSet(TODAY_FAV_KEY, map);
 }
+/**
+ * 收藏的稳定匹配：group.id 是「全部原文 ID 按加入顺序拼接」——后续导出补一个跨榜出处、
+ * 或来源顺序变化，id 就变了。这里先按 id 精确找，再退回「共享任一原文 ID」的已有收藏；
+ * 命中时同时返回旧键，删除/撤销都用旧键，避免原卡片显示未收藏、再点又存一份快照。
+ */
+function todayFavEntryFor(group, favs) {
+  const map = favs || todayFavs();
+  if (!group) return null;
+  const key = String(group.id || '');
+  if (key && map[key]) return [key, map[key]];
+  const ids = new Set((Array.isArray(group.origins) ? group.origins : []).map((o) => o && String(o.id || '')).filter(Boolean));
+  if (!ids.size) return null;
+  for (const k of Object.keys(map)) {
+    const snap = map[k];
+    const origins = snap && Array.isArray(snap.origins) ? snap.origins : [];
+    if (origins.some((o) => o && ids.has(String(o.id || '')))) return [k, snap];
+  }
+  return null;
+}
 function todayReadLog() {
   const v = todayJsonGet(TODAY_READ_KEY, {});
   return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
@@ -1963,11 +1989,12 @@ function todayApplyAction(act, groupId, opts = {}) {
   const ids = group.origins.map((o) => o.id).filter(Boolean);
   if (act === 'fav') {
     const favs = todayFavs();
-    if (favs[group.id]) {
-      const snap = favs[group.id];
-      delete favs[group.id];
+    const hit = todayFavEntryFor(group, favs);
+    if (hit) {
+      const [hitKey, snap] = hit;
+      delete favs[hitKey];
       todaySaveFavs(favs);
-      todayPushUndo(day, { type: 'fav', op: 'remove', id: group.id, snapshot: snap });
+      todayPushUndo(day, { type: 'fav', op: 'remove', id: hitKey, snapshot: snap });
       toast('已取消收藏 · 可撤销');
     } else {
       favs[group.id] = todaySnapshot(group);
@@ -1980,11 +2007,12 @@ function todayApplyAction(act, groupId, opts = {}) {
   }
   if (act === 'unfav') {
     const favs = todayFavs();
-    if (!favs[group.id]) return false;
-    const snap = favs[group.id];
-    delete favs[group.id];
+    const hit = todayFavEntryFor(group, favs);
+    if (!hit) return false;
+    const [hitKey, snap] = hit;
+    delete favs[hitKey];
     todaySaveFavs(favs);
-    todayPushUndo(day, { type: 'fav', op: 'remove', id: group.id, snapshot: snap });
+    todayPushUndo(day, { type: 'fav', op: 'remove', id: hitKey, snapshot: snap });
     todayJsonSet(TODAY_DAY_KEY, day);
     toast('已移除 · 可撤销');
     return true;
@@ -2120,7 +2148,7 @@ function openTodayDetail(id) {
   const group = todayFindGroup(id);
   if (!group) return;
   if (!TODAY_GROUPS.has(group.id)) TODAY_GROUPS.set(group.id, group);
-  const starred = !!todayFavs()[group.id];
+  const starred = !!todayFavEntryFor(group, todayFavs());
   $('#dscroll').innerHTML = todayDrawerHtml(group);
   $('#dfoot').innerHTML = `<button class="dbtn" type="button" data-today-act="fav" data-group="${esc(group.id)}">${starred ? '取消收藏' : '收藏'}</button><button class="dbtn" type="button" data-today-act="read" data-group="${esc(group.id)}">标记已读</button><button class="dbtn" type="button" data-today-act="skip" data-group="${esc(group.id)}">跳过</button>`;
   const d = $('#drawer');
@@ -2134,7 +2162,7 @@ function todayCardHtml(group, ctx = {}) {
   const row = primary.row || {};
   const title = todayTitleOf(primary.line, row) || '原文';
   const favs = ctx.favs || todayFavs();
-  const starred = !!favs[group.id];
+  const starred = !!todayFavEntryFor(group, favs);
   const source = todaySourceOf(primary.line, row);
   const score = todayScoreOf(primary.line, row);
   const fact = todayFactOf(primary.line, row);
@@ -2275,7 +2303,8 @@ async function loadTodayRows() {
       if (line === 'game') {
         if (state.static) return await todayFetchRows('game', [DATA('game-14')]);
         try {
-          return todayRowsOf('game', await getBoard('game', 14, false));
+          // 与静态导出同一套四池（upcoming / launch / surge / fresh），不能拿 /api/board 的旧门槛凑数。
+          return todayRowsOf('game', await api('/api/game-doc'));
         } catch (e) {
           return await todayFetchRows('game', [DATA('game-14')]);
         }

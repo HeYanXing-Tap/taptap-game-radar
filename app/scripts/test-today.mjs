@@ -866,6 +866,98 @@ await test('游戏有效事实：内部 stage 不外露，优先平台/发售，
   assert.ok(!/surge/.test(onlyStage));
 });
 
+/* ---------------- PR #5 评审返修回归 ---------------- */
+await test('PR#5 #2: 本地今日游戏的 game 线走 /api/game-doc（四池+fresh），不再用 /api/board 旧门槛', async () => {
+  const f = fixtures();
+  const t = '2026-12-18T02:00:00Z';
+  const a = createApp({
+    initialHash: '#today',
+    routes: {
+      '/api/stats': { generated_at: '2026-12-18T05:00:00Z', items: 10, scored: 10 },
+      '/api/game-doc': {
+        radar: 'game', days: 14,
+        fresh: [{ item_id: 151, radar: 'game', title: '创意池新游', game_key: '创意池新游', stage: 'fresh', stage_score: 77, total: 77, verdict: '创意池结论', url: 'https://example.com/fresh1', source_name: 'Fresh', first_captured_at: t, pass: true }],
+        entries: [{ item_id: 152, radar: 'game', title: '四池入选游戏', game_key: '四池入选游戏', stage: 'launch', stage_score: 66, total: 66, verdict: '四池结论', url: 'https://example.com/pool1', source_name: 'Pool', first_captured_at: t, pass: true }],
+      },
+      '/api/board?radar=topic&days=3&limit=40&all=0': { radar: 'topic', days: 3, entries: f.topic.entries },
+      '/api/board?radar=game&days=14&limit=40&all=0': { radar: 'game', days: 14, fresh: [], entries: [{ item_id: 153, radar: 'game', title: '旧门槛漏进来', game_key: '旧门槛', total: 60, url: 'https://example.com/decoy', first_captured_at: t, pass: true }] },
+      'data/social-48.json': f.social,
+    },
+  });
+  const ok = await waitFor(() => a.elements['view-today'].innerHTML.includes('创意池新游'));
+  await a.run('renderToday()');
+  const html = a.elements['view-today'].innerHTML;
+  assert.ok(ok, '本地今日页应渲染出创意池条目');
+  assert.match(html, /四池入选游戏/);
+  assert.doesNotMatch(html, /旧门槛漏进来/, '不能走 /api/board 的旧门槛结果');
+  assert.ok(a.requested.includes('/api/game-doc'), '应请求 /api/game-doc，实际：' + a.requested.join(' '));
+  assert.ok(!a.requested.some((p) => p.includes('/api/board?radar=game')), '不应再请求 game 的 /api/board');
+});
+
+await test('PR#5 #6: 配额满但 localStorage 旧值仍可读时，写入内存后读取以内存为准', async () => {
+  const base = createStorage();
+  base.setItem('radar.today.fav.v1', JSON.stringify({ old: { id: 'old', origins: [] } }));
+  let quotaFull = true;
+  const st = {
+    getItem(k) { return base.getItem(k); },
+    setItem(k, v) { if (quotaFull) throw new Error('QuotaExceededError'); base.setItem(k, v); },
+    removeItem(k) { base.removeItem(k); },
+  };
+  const a = createApp({ initialHash: '', storage: st });
+  assert.ok(a.evalJson('todayFavs()').old, '初始应读到 localStorage 的旧收藏');
+  const saved = a.run(`todaySaveFavs({ fresh: { id: 'fresh', origins: [] } })`);
+  assert.equal(saved, false, '写入应失败并落到内存');
+  const got = a.evalJson('todayFavs()');
+  assert.ok(got.fresh && !got.old, '内存中的新值应盖过 localStorage 旧值: ' + JSON.stringify(got));
+  quotaFull = false;
+  assert.ok(a.evalJson('todayFavs()').fresh, '配额恢复后仍应读内存里的新值，直到成功落盘');
+});
+
+await test('PR#5 #7: 紧凑模式隐藏 ncard 的摘要与角度（.nv/.nangle），保留旧 .row 规则', () => {
+  const i = cssSrc.indexOf('body.compact .row .v');
+  assert.ok(i >= 0, 'CSS 需有 body.compact .row .v');
+  const seg = cssSrc.slice(i, cssSrc.indexOf('}', i) + 1);
+  assert.match(seg, /body\.compact \.ncard \.nv/);
+  assert.match(seg, /body\.compact \.ncard \.nangle/);
+  assert.match(seg, /display:\s*none/);
+});
+
+await test('PR#5 #10: 同一候选同时连到多个已有组时合并所有组，不再重复占位', () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const out = a.evalJson(`todayGroupPicks([
+    { line: 'game', lineLabel: '游戏', id: 'g:a', row: { title: '游戏 A' }, links: ['https://example.com/a'], events: [] },
+    { line: 'game', lineLabel: '游戏', id: 'g:b', row: { title: '游戏 B' }, links: ['https://example.com/b'], events: [] },
+    { line: 'social', lineLabel: '推特素材', id: 's:ab', row: { title: '社媒把 A/B 串起来' }, links: ['https://example.com/a', 'https://example.com/b'], events: [] },
+  ])`);
+  assert.equal(out.length, 1, 'A、B 与社媒应合成一组，实际组数 ' + out.length);
+  assert.equal(out[0].origins.length, 3);
+  assert.equal(JSON.stringify([...out[0].lines].sort()), JSON.stringify(['game', 'social']));
+  assert.ok(out[0].origins.some((o) => o.id === 'g:a') && out[0].origins.some((o) => o.id === 'g:b') && out[0].origins.some((o) => o.id === 's:ab'));
+});
+
+await test('PR#5 #11: 收藏按已有出处匹配，跨榜加出处/顺序变化仍是一颗星，再点移除旧快照', () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const first = a.evalJson(`(() => {
+    const oldGroup = { id: 'g1|t1', lines: ['game', 'topic'], origins: [
+      { line: 'game', id: 'g1', row: { title: '某游戏', url: 'https://example.com/a', source_name: 'S', stage: 'launch', total: 70 } },
+      { line: 'topic', id: 't1', row: { title: '某游戏公布', url: 'https://example.com/t', source_name: 'T' } } ] };
+    todaySaveFavs({ [oldGroup.id]: todaySnapshot(oldGroup) });
+    const newGroup = { id: 't1|s9|g1', lines: ['topic', 'social', 'game'], origins: [
+      { line: 'topic', id: 't1', row: { title: '某游戏公布', url: 'https://example.com/t', source_name: 'T' } },
+      { line: 'social', id: 's9', row: { title: '某游戏新预告', url: 'https://example.com/s', source_name: 'X' } },
+      { line: 'game', id: 'g1', row: { title: '某游戏', url: 'https://example.com/a', source_name: 'S', stage: 'launch', total: 70 } } ] };
+    globalThis.__newGroup = newGroup;
+    const hit = todayFavEntryFor(newGroup, todayFavs());
+    const card = todayCardHtml(newGroup, { favs: todayFavs() });
+    return { hitKey: hit && hit[0], on: /class="today-star on"/.test(card), pressed: card.includes('aria-pressed="true"'), count: Object.keys(todayFavs()).length };
+  })()`);
+  assert.equal(first.hitKey, 'g1|t1', '应按共享原文 ID 命中旧收藏键');
+  assert.ok(first.on && first.pressed, '新 id 的卡片应显示为已收藏');
+  assert.equal(first.count, 1);
+  const after = a.evalJson(`(() => { todayApplyAction('fav', globalThis.__newGroup.id, { group: globalThis.__newGroup }); return todayFavs(); })()`);
+  assert.equal(Object.keys(after).length, 0, '再点收藏应移除旧键快照，而不是新增一份');
+});
+
 /* ---------------- 结果 ---------------- */
 console.log(`\n${passed} 通过 / ${failures.length} 失败`);
 if (failures.length) {

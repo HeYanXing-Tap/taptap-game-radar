@@ -8,7 +8,8 @@
  *      属于「三榜共享发现、独立入选」的正常现象，只作信息提示（notes），不算异常；
  *   2. 分池缺席：game-14.json 的 upcoming / launch / surge / fresh 四池是否有货；
  *   3. 信源失败和陈旧：sources.json 连续失败/长期未成功信源，以及 stats.json generated_at 过期；
- *   4. 评分轴异常：topic/game 五轴完整度、1–5 整数范围、总分与轴分一致性；social total/decayed。
+ *   4. 评分轴异常：topic 五轴 + 总分与轴分一致性；game 五轴字段 + 总分按证据分口径；
+ *      social total/decayed。
  *
  * 原则：文件缺失、字段缺失或格式不符时，不当作「0 异常」，而是明确标记「未知」。
  * 代码信源（steam_discover / bili_discover / steam_watch）不走 HTTP 抓取，不参与失败/陈旧判定。
@@ -23,6 +24,7 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { evidenceScore, parseEvidence } from '../src/evidence.ts';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const APP_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -31,7 +33,7 @@ export const DEFAULT_DATA_DIR = join(APP_ROOT, 'public', 'data');
 export const TOPIC_DAYS = [1, 3, 7, 14];
 export const SOCIAL_HOURS = [24, 48, 72];
 export const GAME_POOLS = ['upcoming', 'launch', 'surge', 'fresh'];
-export const PSEUDO_SOURCES = new Set(['steam_discover', 'bili_discover', 'steam_watch']);
+export const PSEUDO_SOURCES = new Set(['steam_discover', 'bili_discover', 'steam_watch', 'social_bili', 'social_youtube']);
 export const DEFAULT_SOURCE_STALE_HOURS = 36;
 export const DEFAULT_EXPORT_STALE_HOURS = 24;
 
@@ -708,25 +710,20 @@ function checkAxes({ readJson }) {
           });
         }
       } else {
-        if (entry.total > recomputed + 1) {
+        // 重点游戏的 total 已改由 evidenceScore() 按可数证据重算（不是五轴加权，也不看 quality）：
+        // facts 给评价数/好评率/播放中位数/上线天数，媒体家数取 event_sources；
+        // 涨速 growth 没有导出，所以只校验「无涨速 ~ 涨速拿满（1.5）」这个合法区间（±1 取整）。
+        const ev = parseEvidence(entry.facts);
+        const baseEv = { ...ev, sources: Number(entry.event_sources ?? 0) };
+        const evidenceLow = evidenceScore(baseEv);
+        const evidenceHigh = evidenceScore({ ...baseEv, growth: 1.5 });
+        if (entry.total < evidenceLow - 1 || entry.total > evidenceHigh + 1) {
           issues.push({
             type: 'score_total',
             line,
             file,
-            detail: `${tag} total=${entry.total} 高于轴分重算值 ${recomputed}（game 封顶只能压低总分）`,
+            detail: `${tag} total=${entry.total} 与证据分合法区间 ${evidenceLow}–${evidenceHigh} 不一致（facts + event_sources 重算，含涨速区间）`,
           });
-        }
-        const q = scoreMap.get('quality');
-        if (q <= 2 && entry.total > 55) {
-          issues.push({ type: 'score_total', line, file, detail: `${tag} quality=${q} 时 total=${entry.total} 超过 55 上限` });
-        } else if (q === 3 && entry.total > 72) {
-          issues.push({ type: 'score_total', line, file, detail: `${tag} quality=3 时 total=${entry.total} 超过 72 上限` });
-        }
-        if (typeof entry.facts === 'string') {
-          const m = /已上线\s*(\d+)\s*天/.exec(entry.facts);
-          if (m && Number(m[1]) > 365 && entry.total > 65) {
-            issues.push({ type: 'score_total', line, file, detail: `${tag} 已上线 ${m[1]} 天但 total=${entry.total} 超过 65 上限` });
-          }
         }
       }
     }

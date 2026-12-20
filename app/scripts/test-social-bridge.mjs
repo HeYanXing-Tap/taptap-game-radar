@@ -265,6 +265,10 @@ try {
   check('已有媒体行原样不动', JSON.stringify(mediaBefore) === JSON.stringify(mediaAfter));
   check('items 只多了 5 条', itemCount() === itemsBefore + 5, `${itemsBefore} → ${itemCount()}`);
   check('两条社媒线索源已建（不参与 syncSources 停用）', q("SELECT COUNT(*) AS n FROM sources WHERE id IN ('social_bili','social_youtube')")[0].n === 2);
+  const { dueSources } = await import('../src/sources.ts');
+  const dueIds = dueSources(true).map((s) => s.id);
+  check('PR#5 #3: 社媒线索伪信源不在 dueSources（force 也不抓）', !dueIds.includes('social_bili') && !dueIds.includes('social_youtube'), dueIds.join(','));
+  check('PR#5 #3: 真正需要 HTTP 抓取的信源仍在 dueSources', dueIds.includes('media-test'), dueIds.join(','));
 
   const again = bridgeSocialLeads({ days: 7 });
   check('第二次桥接幂等：新增 0', again.inserted === 0, JSON.stringify(again));

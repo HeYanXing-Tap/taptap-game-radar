@@ -32,3 +32,4 @@
 
 2026-12-20 | PR #5 | 修今日重点点击故障：`document` click 的 tab 分支只匹配 `.today-tab[data-today-tab]`，不再命中包住卡片的 `.today-grid[data-today-tab]`；补真实 DOM 链事件分发回归（正文开详情+图、星标收藏、原文不拦截、分线切换），test-today 24、test-slim 10。 | 否
 2026-12-20 | PR #5 | 最终设计定稿：今日 3×3 与重点新闻改成与游戏/推文统一的上图下文卡（今日 3 列、新闻 4 列，窄屏降列）；16:9 懒加载封面、无图/图裂用「来源+标题」文字封面；四页统一左上分数角标（10px / 高 24 / Arial 14 700 / 圆角 6）、标题 16/23、摘要 14/22、来源 12、圆角 12、间距 16；操作按钮不压文字，游戏排名移到底栏；保留全部原交互与默认排序；替换旧纯文字断言并补有图/无图/懒加载同构测试；test-today 24、test-slim 10、npm test 353 通过。 | 否
+2026-12-20 | PR #5 | 评审 11 条返修：告警同轮重试不重复入账（失败轮不写 token 基准、发送失败保故障且重试补发）、game 故障恢复保留 mode；今日游戏本地走 /api/game-doc（四池+fresh）；社媒伪信源不进 dueSources/HTTP 体检；audit 的 game total 改证据分区间校验；countOfGame 计 fresh 且 watch 只是关注标记（正式入池 pass:true 的 watch:true 照计，pass:false 纯观察排除）；内存回退优先；紧凑模式隐藏 ncard 摘要/角度；todayGroupPicks 多组合并；收藏按共享出处兼容旧键。补离线回归 test-alerts 99 / test-today 29 / test-audit 37 / test-social-bridge 48；npm test 353、16 个离线脚本全 exit 0。 | 否

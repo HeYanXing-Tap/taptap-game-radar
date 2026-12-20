@@ -446,6 +446,66 @@ export function topicWindow(days: number) {
     .map((e) => ({ ...e, pass: e.total >= thresholdFor('topic', e.tier) }));
 }
 
+/**
+ * 重点游戏四池（upcoming / launch / surge / fresh）的完整结果。
+ * 静态导出与本地 /api/game-doc 共用，避免本地今日页走 /api/board 的旧门槛、漏掉 fresh。
+ * opts.write=false 只读：本地预览不更新 pool_seen（与 buildGameFocus 的 write 选项一致）。
+ */
+export function buildGameDoc(hype?: Map<string, HypeHit>, opts: { write?: boolean } = {}) {
+  const growth = growthMap();
+  const watch = watchAppids();
+  const write = opts.write !== false;
+  const takenNames = new Set<string>();
+  const takenAppids = new Set<string>();
+  const all = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true });
+  const pools = buildPools(all, { growth, hype }, watch);
+  markNewPools(pools.all, { write });
+  // 池子里的卡片也可能没图（Steam 没查到的独游、只有 B 站视频的），同样兜一层。
+  // 封面在 prefetch-export 里抓好写进 covers 表；这里只做缓存读取，不联网。
+  applyCachedCovers(pools.all.concat(pools.watch));
+  for (const e of pools.all) {
+    // 与 pools.ts 的创意新游去重同一把尺：normName 去掉副标题/空格/繁简后再比，
+    // 否则「《X》」「X：副标题」两套写法会绕过 takenNames。
+    const k = normName(e);
+    if (k) takenNames.add(k);
+    if (e.appid) takenAppids.add(String(e.appid));
+  }
+  const seen = new Set<number>();
+  const entries: Array<Record<string, unknown>> = [...pools.all, ...pools.watch]
+    .filter((e) => (seen.has(e.item_id) ? false : (seen.add(e.item_id), true)))
+    .map((e) => ({
+      ...e,
+      watch: (!!e.appid && watch.has(String(e.appid))) || undefined,
+      // 进池就是「今天该看的」；watch 里的是编辑部圈过但今天不进池的，标成未过。
+      pass: !!e.stage,
+    }));
+  // 重点游戏按池顺序输出（抢跑 → 首发 → 黑马 → watch），这样前端不用再排一遍。
+  const order: Record<string, number> = { upcoming: 0, launch: 1, surge: 2 };
+  entries.sort(
+    (a, b) =>
+      (order[String(a.stage ?? '')] ?? 3) - (order[String(b.stage ?? '')] ?? 3) ||
+      Number(b.stage_score ?? 0) - Number(a.stage_score ?? 0)
+  );
+
+  // 挑选用纯函数，图片在预取阶段抓好；这里只读缓存，不联网。
+  const fresh = pickFreshFromTopics({ names: takenNames, appids: takenAppids });
+  enrichFreshFromCache(fresh);
+  // 游戏线的每一行都用游戏的可信首次采集（games.first_at），
+  // 不沿用选题事件的最早成员，也不能拿发布时间/更新时间/首次入池冒充。
+  const freshCaptures = gameFirstCapturedFor(
+    fresh.map((f) => ({
+      names: [f.game_key || f.games?.[0], ...(f.games ?? [])],
+      appid: f.appid,
+    }))
+  );
+  fresh.forEach((f, i) => {
+    f.first_captured_at = freshCaptures[i] ?? null;
+  });
+  // 创意新游也要打「今日新增」：它从没进过 markNewPools 时，fresh 池永远没有 is_new。
+  markNewPools(fresh, { write });
+  return { entries, fresh };
+}
+
 export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<string, number>> {
   mkdirSync(OUT, { recursive: true });
 
@@ -479,74 +539,22 @@ export async function exportStatic(hype?: Map<string, HypeHit>): Promise<Record<
       // 否则作品队列常常只有两三条，看着像坏了。
       // 重点游戏按「作品」建池：忽略稿子时间窗，否则三个月前写过、但明年才发售的
       // 作品会被时间窗切掉，抢跑池就空了。选题仍然按发布时间看。
-      const isWatch = (e: { appid?: number | null }) => !!e.appid && watch.has(String(e.appid));
-
       let entries: Array<Record<string, unknown>>;
       if (radar === 'game') {
-        const all = board('game', { days, limit: 5000, onlyPassing: false, ignoreWindow: true });
-        // 重点游戏不再「一张榜按分数排」：分三池，每天各取固定名额（见 src/pools.ts）。
-        const pools = buildPools(all, { growth, hype }, watch);
-        markNewPools(pools.all);
-        // 池子里的卡片也可能没图（Steam 没查到的独游、只有 B 站视频的），同样兜一层。
-        // 封面在 prefetch-export 里抓好写进 covers 表；导出这里只做缓存读取，不联网。
-        applyCachedCovers(pools.all.concat(pools.watch));
-        for (const e of pools.all) {
-          // 与 pools.ts 的创意新游去重同一把尺：normName 去掉副标题/空格/繁简后再比，
-          // 否则「《X》」「X：副标题」两套写法会绕过 takenNames。
-          const k = normName(e);
-          if (k) takenNames.add(k);
-          if (e.appid) takenAppids.add(String(e.appid));
-        }
-        const seen = new Set<number>();
-        entries = [...pools.all, ...pools.watch]
-          .filter((e) => (seen.has(e.item_id) ? false : (seen.add(e.item_id), true)))
-          .map((e) => ({
-            ...e,
-            watch: isWatch(e) || undefined,
-            // 进池就是「今天该看的」；watch 里的是编辑部圈过但今天不进池的，标成未过。
-            pass: !!e.stage,
-          }));
-      } else {
-        entries = topicWindow(days);
-      }
-
-      // 重点游戏按池顺序输出（抢跑 → 首发 → 黑马 → watch），这样前端不用再排一遍；
-      // 选题仍按分数。
-      if (radar === 'game') {
-        const order: Record<string, number> = { upcoming: 0, launch: 1, surge: 2 };
-        entries.sort(
-          (a, b) =>
-            (order[String(a.stage ?? '')] ?? 3) - (order[String(b.stage ?? '')] ?? 3) ||
-            Number(b.stage_score ?? 0) - Number(a.stage_score ?? 0)
-        );
-      }
-      // 选题分支不再重排：上面 diversify() 已经把「超额条目顺延到 16 位之后」，
-      // 再按 display_score 排一次等于把顺延结果打回原位，限流就白做了。
-      if (radar === 'game') {
-        // 挑选用纯函数，图片在预取阶段抓好；导出只读缓存，不联网。
-        fresh = pickFreshFromTopics({ names: takenNames, appids: takenAppids });
-        enrichFreshFromCache(fresh);
-        // 游戏线的每一行都用游戏的可信首次采集（games.first_at），
-        // 不沿用选题事件的最早成员，也不能拿发布时间/更新时间/首次入池冒充。
-        const freshCaptures = gameFirstCapturedFor(
-          fresh.map((f) => ({
-            names: [f.game_key || f.games?.[0], ...(f.games ?? [])],
-            appid: f.appid,
-          }))
-        );
-        fresh.forEach((f, i) => {
-          f.first_captured_at = freshCaptures[i] ?? null;
-        });
-        // 创意新游也要打「今日新增」：它以前在循环之后单独构建，从没进过 markNewPools，
-        // 于是 fresh 池永远没有 is_new，顶部「今日新增 (N)」也漏算这一池。
-        markNewPools(fresh);
-        write('game-fresh.json', fresh);
+        // 与 /api/game-doc 同一函数：本地预览与静态导出共用一套四池结果（含 fresh）。
+        const doc = buildGameDoc(hype);
+        entries = doc.entries;
+        fresh = doc.fresh;
         counts.fresh = fresh.length;
+        write('game-fresh.json', fresh);
         write(`${radar}-${days}.json`, { radar, days, entries, fresh });
-      } else {
-        write(`${radar}-${days}.json`, { radar, days, entries });
+        counts[radar] = entries.filter((e) => e.pass).length;
+        continue;
       }
-      if (days === (radar === 'game' ? 14 : 3)) counts[radar] = entries.filter((e) => e.pass).length;
+      // 选题仍按发布时间窗口，排序在上面已经由 diversify() 定好。
+      entries = topicWindow(days);
+      write(`${radar}-${days}.json`, { radar, days, entries });
+      if (days === 3) counts[radar] = entries.filter((e) => e.pass).length;
     }
   }
 

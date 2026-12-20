@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { auditOfflineData, formatReport, DEFAULT_EXPORT_STALE_HOURS, DEFAULT_SOURCE_STALE_HOURS } from './audit.mjs';
+import { auditOfflineData, formatReport, DEFAULT_EXPORT_STALE_HOURS, DEFAULT_SOURCE_STALE_HOURS, PSEUDO_SOURCES } from './audit.mjs';
+import { evidenceScore, parseEvidence } from '../src/evidence.ts';
 
 const AUDIT_PATH = fileURLToPath(new URL('./audit.mjs', import.meta.url));
 const NOW = '2026-12-18T12:00:00.000Z';
@@ -50,6 +51,22 @@ function makeEntry(overrides = {}) {
   };
 }
 
+const GAME_FACTS = '累计评价数 1200｜好评率 92%｜播放中位数 12 万｜已上线 30 天';
+/** 重点游戏夹具：total 必须由证据分算出（audit 已不再按五轴重算 game 总分）。 */
+function gameEntry(overrides = {}) {
+  const facts = overrides.facts ?? GAME_FACTS;
+  const eventSources = overrides.event_sources ?? 2;
+  const computed = evidenceScore({ ...parseEvidence(facts), sources: eventSources });
+  return makeEntry({
+    radar: 'game',
+    axes: axesFor('game'),
+    facts,
+    event_sources: eventSources,
+    total: computed,
+    ...overrides,
+  });
+}
+
 function writeJson(dir, name, value) {
   writeFileSync(join(dir, name), JSON.stringify(value), 'utf8');
 }
@@ -66,9 +83,9 @@ function buildHealthy(dir, { socialAxes = false } = {}) {
     writeJson(dir, `topic-${days}.json`, { radar: 'topic', days, entries });
   }
   const gameEntries = [
-    makeEntry({ item_id: 101, radar: 'game', title: '抢跑游戏', url: 'https://media.test/game/101', stage: 'upcoming', axes: axesFor('game'), total: 80 }),
-    makeEntry({ item_id: 102, radar: 'game', title: '首发游戏', url: 'https://media.test/game/102', stage: 'launch', axes: axesFor('game'), total: 80 }),
-    makeEntry({ item_id: 103, radar: 'game', title: '黑马游戏', url: 'https://media.test/game/103', stage: 'surge', axes: axesFor('game'), total: 80 }),
+    gameEntry({ item_id: 101, title: '抢跑游戏', url: 'https://media.test/game/101', stage: 'upcoming' }),
+    gameEntry({ item_id: 102, title: '首发游戏', url: 'https://media.test/game/102', stage: 'launch' }),
+    gameEntry({ item_id: 103, title: '黑马游戏', url: 'https://media.test/game/103', stage: 'surge' }),
   ];
   const fresh = [
     makeEntry({ item_id: 201, radar: 'topic', title: '创意新游', url: 'https://media.test/topic/201', stage: 'fresh', axes: axesFor('topic'), total: 80 }),
@@ -129,7 +146,7 @@ function buildProblems(dir) {
     radar: 'game',
     days: 14,
     entries: [
-      makeEntry({ item_id: 101, radar: 'game', title: '只有抢跑', url: 'https://media.test/game/101', stage: 'upcoming', axes: axesFor('game'), total: 80 }),
+      gameEntry({ item_id: 101, title: '只有抢跑', url: 'https://media.test/game/101', stage: 'upcoming' }),
     ],
     fresh: [],
   });
@@ -194,6 +211,30 @@ try {
   ok('补齐四维轴分后评分轴正常', full.checks.find((c) => c.key === 'axes').status === 'ok', JSON.stringify(full.checks.find((c) => c.key === 'axes')));
   ok('全字段健康样本整体正常', full.overall === 'ok' && !full.has_unknown && !full.has_anomaly);
 
+  console.log('\n[2b] 重点游戏总分按证据分口径（不按五轴加权）');
+  {
+    // 五轴全 3 = 60 分，但证据分算出来更低/更高都应合法；这里用证据分实际值当 total。
+    const g = JSON.parse(readFileSync(join(healthyFull, 'game-14.json'), 'utf8')).entries[0];
+    ok('夹具 total 就是证据分', g.total === evidenceScore({ ...parseEvidence(g.facts), sources: g.event_sources }) && g.total !== 60, `total=${g.total}`);
+    const off = join(root, 'evidence-off');
+    buildHealthy(off, { socialAxes: true });
+    const doc = JSON.parse(readFileSync(join(off, 'game-14.json'), 'utf8'));
+    doc.entries[0].total = 95;
+    doc.entries[0].axes = axesFor('game', 3);
+    writeJson(off, 'game-14.json', doc);
+    const offReport = auditOfflineData({ dataDir: off, now: NOW });
+    const offAxes = offReport.checks.find((c) => c.key === 'axes');
+    ok('game total 偏离证据分区间会被检出', offAxes.status === 'anomaly'
+      && offAxes.issues.some((i) => i.type === 'score_total' && i.detail.includes('证据分')), JSON.stringify(offAxes.issues));
+    const goodAxis = join(root, 'evidence-axis-only');
+    buildHealthy(goodAxis, { socialAxes: true });
+    const doc2 = JSON.parse(readFileSync(join(goodAxis, 'game-14.json'), 'utf8'));
+    doc2.entries[0].axes = axesFor('game', 1);
+    writeJson(goodAxis, 'game-14.json', doc2);
+    const ok2 = auditOfflineData({ dataDir: goodAxis, now: NOW });
+    ok('game 轴分仍做字段检查（轴分可低于证据分，不按五轴封顶）', ok2.checks.find((c) => c.key === 'axes').status === 'ok', JSON.stringify(ok2.checks.find((c) => c.key === 'axes')));
+  }
+
   console.log('\n[3] 空目录与部分缺失：明确未知');
   const empty = join(root, 'empty');
   mkdirSync(empty, { recursive: true });
@@ -229,6 +270,20 @@ try {
   ok('异常样本整体为异常', bad.overall === 'anomaly' && bad.has_anomaly === true);
   const badMd = formatReport(bad);
   ok('异常 Markdown 报告包含关键描述', badMd.includes('异常') && badMd.includes('重复') && badMd.includes('占位') && badMd.includes('launch') && badMd.includes('连续失败') && badMd.includes('静态导出已'));
+
+  console.log('\n[4b] 社媒线索伪信源不算 HTTP 信源异常（PR#5 #3）');
+  {
+    const dir3 = join(root, 'pseudo-sources');
+    buildHealthy(dir3, { socialAxes: true });
+    const srcs = JSON.parse(readFileSync(join(dir3, 'sources.json'), 'utf8'));
+    srcs.push({ id: 'social_bili', name: 'B站社媒线索', enabled: 1, fail_streak: 9, last_ok_at: '2020-01-01T00:00:00.000Z' });
+    srcs.push({ id: 'social_youtube', name: 'YouTube 社媒线索', enabled: 1, fail_streak: 9, last_ok_at: null });
+    writeJson(dir3, 'sources.json', srcs);
+    const rep = auditOfflineData({ dataDir: dir3, now: NOW });
+    const src = rep.checks.find((c) => c.key === 'sources');
+    ok('social_bili / social_youtube 已列为伪信源', PSEUDO_SOURCES.has('social_bili') && PSEUDO_SOURCES.has('social_youtube'));
+    ok('失败的社媒伪信源不算 source_failed / source_stale', src.status === 'ok' && !src.issues.some((i) => i.type === 'source_failed' || i.type === 'source_stale'), JSON.stringify(src.issues));
+  }
 
   console.log('\n[5] CLI：退出码 / JSON / strict');
   {

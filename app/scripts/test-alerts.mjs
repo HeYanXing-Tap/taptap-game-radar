@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { exec, q } from './app/src/db.ts';
 import {
-  ALERT_RULES, alertConfig, buildAlertCard, checkSite, emptyAlertState, evaluateAlerts,
+  ALERT_RULES, afterRunSnapshot, alertConfig, buildAlertCard, checkSite, emptyAlertState, evaluateAlerts,
   isUpdateStale, latestExpectedAt, loadAlertState, modelSummaryFromLog, nextZeroStreak,
   reconcileAlerts, applyAlertAction, saveAlertState, tokenSummaryFromLog, runAlertCheck, updateZeroStreak,
 } from './app/src/alerts.ts';
@@ -433,6 +433,110 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const bs2 = JSON.parse(readFileSync(afterState, 'utf8'));
     ok('afterRun 坏结构 game-14 不被当 0；同时间 topic 不重复计', bs2.zero_streak?.game === undefined && bs2.zero_seen?.game === undefined && bs2.zero_streak?.topic === 1);
     console.warn = baseWarn;
+  }
+
+  // ===== PR #5 review fixes: regressions for #1 / #5 / #8 / #9 =====
+  {
+    {
+      const now1 = '2026-12-20T05:00:00Z';
+      const evFail = evaluateAlerts({ now: now1, run: { status: 'failure', mode: 'full' } });
+      const r1 = reconcileAlerts(emptyAlertState(), evFail, now1);
+      ok('PR#5 #1: 运行失败 incident 带 mode，reconcile 产出 fired 动作',
+        r1.actions.some((a) => a.action === 'fired' && a.key === 'run:failed:full' && a.mode === 'full'));
+      applyAlertAction(r1.nextState, r1.actions[0], now1, true);
+      ok('PR#5 #1: applyAlertAction 发送成功后 mode 仍保留在 active 记录',
+        r1.nextState.active['run:failed:full']?.mode === 'full');
+      const other = reconcileAlerts(r1.nextState, evaluateAlerts({ now: now1, run: { status: 'success', mode: 'light' } }), now1);
+      const same = reconcileAlerts(r1.nextState, evaluateAlerts({ now: now1, run: { status: 'success', mode: 'full' } }), now1);
+      ok('PR#5 #1: 其他模式 success 不恢复 full 运行故障',
+        !other.actions.some((a) => a.action === 'recovered'));
+      ok('PR#5 #1: 同模式 success 恢复 run:failed:full',
+        same.actions.some((a) => a.action === 'recovered' && a.key === 'run:failed:full'));
+      const recAction = same.actions.find((a) => a.action === 'recovered' && a.key === 'run:failed:full');
+      applyAlertAction(same.nextState, recAction, now1, true);
+      const again = reconcileAlerts(same.nextState, evFail, '2026-12-20T06:00:00Z');
+      ok('PR#5 #1: 恢复后再失败会重新通知',
+        again.actions.some((a) => a.action === 'fired' && a.key === 'run:failed:full'));
+    }
+
+    {
+      const AD = process.env.RADAR_DATA_DIR || join(process.cwd(), 'app', 'data');
+      const d = join(AD, 'prfix-game');
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'game-14.json'), JSON.stringify({ entries: [], fresh: [{ game_key: 'f1', pass: true }, { game_key: 'f2', pass: true }] }));
+      ok('PR#5 #5: 三池空但 fresh 有货 → game 产出为 2，不是 0', afterRunSnapshot(d).counts.game === 2);
+      writeFileSync(join(d, 'game-14.json'), JSON.stringify({ entries: [{ pass: true, watch: true, stage: 'launch' }, { pass: true }], fresh: [{ game_key: 'f1', pass: true }, { game_key: 'f2', pass: true }] }));
+      ok('PR#5 #5 纠正: 正式入池且 watch:true 仍计数（pass:true），fresh 照计 → 4', afterRunSnapshot(d).counts.game === 4);
+      writeFileSync(join(d, 'game-14.json'), JSON.stringify({ entries: [{ pass: false }, { pass: false, watch: true }], fresh: [{ pass: false }, { pass: false, watch: true }] }));
+      ok('PR#5 #5: pass=false 的条目（含纯观察 watch:true）不计数', afterRunSnapshot(d).counts.game === 0);
+    }
+
+    {
+      const AD = process.env.RADAR_DATA_DIR || join(process.cwd(), 'app', 'data');
+      const tokenState = join(AD, 'alert-state-prfix-token.json');
+      const sigT = join(AD, 'sig-prfix-token.json');
+      rmSync(tokenState, { force: true });
+      const envT = { ...env, ALERT_STATE_PATH: tokenState };
+      let failSendT = false;
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        if (u.includes('/auth/v3/tenant_access_token/internal')) {
+          return { ok: true, status: 200, async text() { return JSON.stringify({ code: 0, tenant_access_token: 'tok' }); } };
+        }
+        if (u.includes('/im/v1/messages')) {
+          if (failSendT) return { ok: false, status: 500, async text() { return JSON.stringify({ code: 999, msg: 'send failed' }); } };
+          return { ok: true, status: 200, async text() { return JSON.stringify({ code: 0, data: { message_id: 'om_t' } }); } };
+        }
+        return { ok: false, status: 404, async text() { return '{}'; } };
+      };
+      const mkT = (id, mode, status, tok) => writeFileSync(sigT, JSON.stringify({
+        run: { id, mode, status },
+        counts: { topic: 5, game: 3, social: 2 },
+        stamps: { main: '2026-12-20T05:00:00Z', social: '2026-12-20T05:00:00Z' },
+        tokens: { current: tok },
+        sources: [],
+      }));
+      const st = () => JSON.parse(readFileSync(tokenState, 'utf8'));
+      console.warn = () => {};
+
+      mkT('t-fail-1', 'full', 'failure', 5);
+      await runAlertCheck({ env: envT, afterRun: true, signalFile: sigT, now: new Date('2026-12-20T06:00:00Z') });
+      ok('PR#5 #8: 失败轮不记入 token 历史，也不改 last_token_run',
+        !(st().token_history?.full?.length) && !st().last_token_run, JSON.stringify({ th: st().token_history, lr: st().last_token_run }));
+
+      mkT('t-ok-1', 'full', 'success', 500);
+      await runAlertCheck({ env: envT, afterRun: true, signalFile: sigT, now: new Date('2026-12-20T06:01:00Z') });
+      ok('PR#5 #8: 成功轮记入 token 历史 [500]、last_token_run 指向本轮',
+        JSON.stringify(st().token_history?.full) === '[500]' && st().last_token_run === 't-ok-1', JSON.stringify({ th: st().token_history, lr: st().last_token_run }));
+
+      mkT('t-fail-2', 'full', 'failure', 5);
+      await runAlertCheck({ env: envT, afterRun: true, signalFile: sigT, now: new Date('2026-12-20T06:02:00Z') });
+      ok('PR#5 #8: 后续失败轮不污染历史 [500]、last_token_run 不变',
+        JSON.stringify(st().token_history?.full) === '[500]' && st().last_token_run === 't-ok-1', JSON.stringify({ th: st().token_history, lr: st().last_token_run }));
+
+      mkT('t-ok-2', 'full', 'success', 500);
+      await runAlertCheck({ env: envT, afterRun: true, signalFile: sigT, now: new Date('2026-12-20T06:03:00Z') });
+      ok('PR#5 #8: 第二次成功入账后历史 [500,500]', JSON.stringify(st().token_history?.full) === '[500,500]');
+
+      failSendT = true;
+      mkT('t-ok-3', 'full', 'success', 1200);
+      const a1 = await runAlertCheck({ env: envT, afterRun: true, signalFile: sigT, now: new Date('2026-12-20T06:04:00Z') });
+      const s1 = st();
+      ok('PR#5 #9: token 异常（1200 vs 均值 500）发送失败：故障保留未通知，历史已入账一次 [500,500,1200]',
+        a1.actions.some((a) => a.key === 'token:spike') && !!s1.active['token:spike'] && !s1.active['token:spike'].notified_at
+        && s1.last_token_run === 't-ok-3' && JSON.stringify(s1.token_history.full) === '[500,500,1200]',
+        JSON.stringify({ actions: a1.actions.map((a) => a.key), active: Object.keys(s1.active), th: s1.token_history }));
+
+      failSendT = false;
+      const a2 = await runAlertCheck({ env: envT, afterRun: true, signalFile: sigT, now: new Date('2026-12-20T06:05:00Z') });
+      const s2 = st();
+      ok('PR#5 #9: 同一轮重试能补发 token:spike（不因本轮已入账而不再触发）',
+        a2.actions.some((a) => a.action === 'fired' && a.key === 'token:spike') && a2.sent >= 1 && !!s2.active['token:spike'].notified_at,
+        JSON.stringify({ actions: a2.actions.map((a) => a.action + ':' + a.key), sent: a2.sent }));
+      ok('PR#5 #9: 同轮重试不重复入账，历史仍是 [500,500,1200]',
+        JSON.stringify(s2.token_history.full) === '[500,500,1200]', JSON.stringify(s2.token_history));
+      console.warn = baseWarn;
+    }
   }
 
   const stFinal = loadAlertState();

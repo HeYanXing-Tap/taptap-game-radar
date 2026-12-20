@@ -403,11 +403,13 @@ export function applyAlertAction(state: AlertState, action: AlertAction, now: st
     return state;
   }
   const prev = state.active[action.key];
+  const mode = action.mode ?? prev?.mode;
   state.active[action.key] = {
     key: action.key,
     kind: action.kind,
     title: action.title,
     detail: action.detail,
+    ...(mode ? { mode } : {}),
     first_seen: prev?.first_seen || action.first_seen || now,
     last_seen: now,
     notified_at: now,
@@ -428,7 +430,13 @@ function countOfTopic(data: any): number | null {
 }
 function countOfGame(data: any): number | null {
   if (!Array.isArray(data?.entries)) return null;
-  return data.entries.filter((e: any) => e?.pass !== false).length;
+  // 重点游戏 = 三池（entries）+ 单独的 fresh 创意新游数组。
+  // watch 只是「被关注」标记：正式入池也会 watch=true，必须照计；未入池的纯观察条 pass=false，排除。
+  const fromEntries = data.entries.filter((e: any) => e?.pass !== false).length;
+  const fresh = Array.isArray(data?.fresh)
+    ? data.fresh.filter((e: any) => e?.pass !== false).length
+    : 0;
+  return fromEntries + fresh;
 }
 function countOfSocial(data: any): number | null {
   return Array.isArray(data?.entries) ? data.entries.length : null;
@@ -828,14 +836,24 @@ export async function runAlertCheck(opts: AlertRunOptions = {}): Promise<AlertRu
         current = tokenSummaryFromLog(entries, runId).current;
         ms = modelSummaryFromLog(entries, runId) ?? null;
       }
-      if (current > 0 && runId && state.last_token_run !== runId) {
+      if (current > 0 && runId) {
         const th = { ...(state.token_history || {}) };
-        const hist = Array.isArray(th[runMode]) ? [...th[runMode]] : [];
-        // 只和「同模式、不同轮次」的历史比：full 不能拿来和 light/social 混着算。
+        const stored = Array.isArray(th[runMode]) ? [...th[runMode]] : [];
+        // 同一 run 的重复检查（例如上一轮告警发送失败后的重试）：本轮自己的值已经入账，
+        // 评估时要把它从历史里剔除，否则均值被本轮抬高，异常会漏判、甚至被误判成恢复。
+        const accounted = state.last_token_run === runId;
+        const hist = accounted && stored.length && stored[stored.length - 1] === current
+          ? stored.slice(0, -1)
+          : stored;
+        // 无论是否已入账都要构造 signals.tokens：去重（不重复记历史）和告警重试是两件事。
         signals.tokens = { current, history: hist };
-        th[runMode] = [...hist, current].slice(-14);
-        state.token_history = th;
-        state.last_token_run = runId; // 同一轮重复检查不再重复计入历史
+        // 只有「明确 success」的轮次才进入可比历史（失败/取消的 Token 不能污染基准）；
+        // 同一 run 只入账一次。
+        if (runSucceeded && !accounted) {
+          th[runMode] = [...stored, current].slice(-14);
+          state.token_history = th;
+          state.last_token_run = runId;
+        }
       }
       signals.tokens = opts.override?.tokens ?? signals.tokens;
       if (ms) signals.model = ms;

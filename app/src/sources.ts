@@ -117,7 +117,7 @@ export function allSources(): SourceRow[] {
 
 /** 到点该抓的源。fail_streak 越高退避越久，最多退到 8 倍间隔。 */
 /** 代码写入的伪信源：数据由 discover.ts / bili-import.ts 直接写库，不走 HTTP 抓取。 */
-const PSEUDO_SOURCES = new Set(['steam_discover', 'bili_discover', 'steam_watch']);
+const PSEUDO_SOURCES = new Set(['steam_discover', 'bili_discover', 'steam_watch', 'social_bili', 'social_youtube']);
 
 /**
  * @param force           忽略「抓过就等 interval」的冷却（调试/补数据用）
