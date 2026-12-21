@@ -6,10 +6,11 @@
  *   [3] fillMissingCovers：并发上限生效（concurrency）
  *   [4] applyCachedCovers：已有图不覆盖；本地文件缺了才按缓存重贴
  *   [5] topicWindow 四个窗口（1/3/7/14 天）只读 covers 缓存、绝不联网，已有图不覆盖
+ *   [7] 跨两轮冷启动：保留 DB、换空工作目录，从 gh-pages 已发布封面恢复后，旧图不重抓、新图继续补、缺文件能重试
  *
  * 跑法：node --disable-warning=ExperimentalWarning scripts/test-news-covers.mjs
  */
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, cpSync, symlinkSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -242,6 +243,92 @@ console.log('\n[6] prefetchExportMedia：不可抓的前 12 条不占名额，�
   check('第 13 条补上了封面并写入 covers 表', !!row?.path && existsSync(join(work, 'public', row.path)));
   check('前 12 条一条都没被请求', !blocked.some((b) => fetchCalls.some((u) => u.includes('n' + b.id))), JSON.stringify(fetchCalls));
   check('返回值含这条新闻封面（1）', total === 1, 'total=' + total);
+}
+
+
+// ---- [7] 跨两轮冷启动：保留 DB、换空工作目录、恢复已发布封面 ----
+console.log('\n[7] 跨两轮冷启动：同 DB、空工作目录 → 恢复已发布封面，旧图不重抓、新图继续补、缺文件重试');
+{
+  const { restorePublishedCovers } = await import('../src/covers.ts');
+  const old1 = 'https://news.test/two/old1';
+  const old2 = 'https://news.test/two/old2';
+  const new1 = 'https://news.test/two/new1';
+  const outside = join(work, 'outside');
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, 'secret.jpg'), Buffer.from([6, 6, 6, 6]));
+
+  // —— 第 1 轮：空工作目录（DB 已由上面的用例建好，继续沿用）——
+  const round1 = join(work, 'round1');
+  mkdirSync(round1, { recursive: true });
+  process.chdir(round1);
+  mockFetch = async (u) => {
+    fetchCalls.push(u);
+    for (const [page, img, bytes] of [[old1, 'https://img.test/old1.jpg', [1, 1, 1]], [old2, 'https://img.test/old2.jpg', [2, 2, 2]]]) {
+      if (u === page) return new Response(`<meta property="og:image" content="${img}">`, { status: 200, headers: { 'content-type': 'text/html' } });
+      if (u === img) return new Response(Buffer.from(bytes), { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    throw new Error('unexpected fetch: ' + u);
+  };
+  fetchCalls = [];
+  const e1 = [{ url: old1 }, { url: old2 }];
+  const n1 = await fillMissingCovers(e1, { max: 2, concurrency: 2 });
+  check('第 1 轮两张新图都补上并落盘', n1 === 2 && e1.every((e) => e.image && existsSync(join(round1, 'public', e.image))), 'n1=' + n1);
+  const rel1 = e1[0].image.replace(/^data\/covers\//, '');
+  const rel2 = e1[1].image.replace(/^data\/covers\//, '');
+
+  // —— 模拟 gh-pages 发布：把第 1 轮的封面拷到「已发布」目录，并掺入不该恢复的产物 ——
+  const published = join(work, 'published');
+  mkdirSync(join(published, 'data'), { recursive: true });
+  cpSync(join(round1, 'public', 'data', 'covers'), join(published, 'data', 'covers'), { recursive: true });
+  const pubCovers = join(published, 'data', 'covers');
+  writeFileSync(join(pubCovers, 'topic-3.json'), '{"not":"a cover"}');
+  writeFileSync(join(pubCovers, 'index.html'), '<html></html>');
+  writeFileSync(join(pubCovers, 'evil.jpg'), Buffer.from([1]));
+  writeFileSync(join(pubCovers, '0123456789abcdeg.png'), Buffer.from([1]));   // 非 hex 的名字
+  symlinkSync(join(outside, 'secret.jpg'), join(pubCovers, 'ffffffffffffffff.jpg'));  // 合规名字的软链
+  symlinkSync(pubCovers, join(work, 'published-link'));                              // 源目录本身是软链
+
+  // —— 第 2 轮：全新空工作目录（DB 还是同一个 radar.db）——
+  const round2 = join(work, 'round2');
+  mkdirSync(round2, { recursive: true });
+  process.chdir(round2);
+  const r2 = restorePublishedCovers(pubCovers, 'public/data/covers');
+  check('只复制 2 张已发布封面，其余产物/坏名字跳过', r2.copied === 2 && r2.skipped >= 5, JSON.stringify(r2));
+  check('旧图文件恢复到了新工作目录', existsSync(join(round2, 'public/data/covers', rel1)) && existsSync(join(round2, 'public/data/covers', rel2)));
+  check('JSON / HTML 等其它产物不恢复', !existsSync(join(round2, 'public/data/covers/topic-3.json')) && !existsSync(join(round2, 'public/data/covers/index.html')));
+  check('软链不复制（合规名字的 ffff… 也不落盘）', !existsSync(join(round2, 'public/data/covers/ffffffffffffffff.jpg')));
+  check('坏名字（非 16 位 hex）不复制', !existsSync(join(round2, 'public/data/covers/0123456789abcdeg.png')) && !existsSync(join(round2, 'public/data/covers/evil.jpg')));
+  const viaLink = restorePublishedCovers(join(work, 'published-link'), join(work, 'via-link-dest'));
+  check('源目录本身是软链则拒绝恢复', viaLink.copied === 0 && !existsSync(join(work, 'via-link-dest')));
+  const missingSrc = restorePublishedCovers(join(work, 'no-such-gh-pages'), join(work, 'missing-src-dest'));
+  check('源目录不存在时安全降级（0，不抛错）', missingSrc.copied === 0 && missingSrc.skipped === 0, JSON.stringify(missingSrc));
+
+  // 已有同名文件不覆盖
+  const keepDir = join(work, 'keep-dest');
+  mkdirSync(keepDir, { recursive: true });
+  writeFileSync(join(keepDir, rel2), 'KEEP');
+  const rKeep = restorePublishedCovers(pubCovers, keepDir);
+  check('已存在同名文件不覆盖', readFileSync(join(keepDir, rel2), 'utf8') === 'KEEP' && rKeep.copied === 1, JSON.stringify(rKeep));
+
+  // —— 第 2 轮预取：old2 的图已经恢复 → 绝不再请求；old1 的文件真缺 → 重试；new1 是新图 → 继续补 ——
+  rmSync(join(round2, 'public/data/covers', rel1));
+  fetchCalls = [];
+  mockFetch = async (u) => {
+    fetchCalls.push(u);
+    if (u === old1) return new Response('<meta property="og:image" content="https://img.test/old1.jpg">', { status: 200, headers: { 'content-type': 'text/html' } });
+    if (u === 'https://img.test/old1.jpg') return new Response(Buffer.from([1, 1, 1]), { status: 200, headers: { 'content-type': 'image/png' } });
+    if (u === new1) return new Response('<meta property="og:image" content="https://img.test/new1.jpg">', { status: 200, headers: { 'content-type': 'text/html' } });
+    if (u === 'https://img.test/new1.jpg') return new Response(Buffer.from([3, 3, 3]), { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    throw new Error('unexpected fetch: ' + u);
+  };
+  const e2 = [{ url: old1 }, { url: old2 }, { url: new1 }];
+  const n2 = await fillMissingCovers(e2, { max: 12, concurrency: 2 });
+  check('已恢复的 old2 一次都没重抓', !fetchCalls.some((u) => u.includes('two/old2') || u.includes('img.test/old2')), JSON.stringify(fetchCalls));
+  check('old2 仍贴上本地已恢复的图', e2[1].image === 'data/covers/' + rel2 && e2[1].image === e1[1].image, String(e2[1].image));
+  check('old1 文件真缺 → 重新请求并补回', e2[0].image === 'data/covers/' + rel1 && fetchCalls.filter((u) => u.includes('two/old1')).length === 1, JSON.stringify(fetchCalls));
+  check('new1 新图继续补上', !!e2[2].image && existsSync(join(round2, 'public', e2[2].image)), String(e2[2].image));
+  check('本轮只抓了 old1 与 new1（各页面+图），共 4 次请求', fetchCalls.length === 4, JSON.stringify(fetchCalls));
+  process.chdir(work);
 }
 
 rmSync(work, { recursive: true, force: true });

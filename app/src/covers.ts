@@ -11,7 +11,7 @@
  * 每天最多补 15 张，完全扛得住。
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, copyFileSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { exec, q, nowIso } from './db.ts';
 import { UA } from './config.ts';
@@ -94,6 +94,60 @@ export function coverFileExists(rel: string, dir = COVER_DIR): boolean {
   const clean = rel.replace(/^data\/covers\//, '');
   if (!clean || clean.includes('..')) return false;
   return existsSync(join(dir, clean));
+}
+
+/** 我们预取时生成的文件名：sha1(page) 前 16 位 + 图片后缀。只认这种名字，别的产物一律不碰。 */
+const COVER_FILE_RE = /^[0-9a-f]{16}\.(?:jpg|png|webp|gif)$/;
+
+/**
+ * 冷启动恢复已发布的封面（完全离线，只读源目录、只写本地 dest）。
+ *
+ * 为什么需要：Actions 的缓存只恢复 radar.db（covers 表里还记着 URL→data/covers/xxx.jpg），
+ * 但每次 runner 都是新工作目录，app/public/data/covers 里没有文件。不做这一步，预取会把
+ * 这批「DB 有缓存、盘上没文件」的旧图当缺图重抓，把每轮新闻封面的 12 个名额重新占满。
+ * full/light 因此在 prefetch-export 之前，从 gh-pages 克隆出来的 data/covers 恢复文件。
+ *
+ * 安全边界：
+ *  - 只恢复符合 COVER_FILE_RE 的普通文件（名字里不可能含 / 或 ..，走不出 dest）；
+ *  - 不跟随软链：源目录自身是软链不读，条目是软链/目录/超大/空文件都跳过；
+ *  - 不恢复 JSON/HTML 等任何其它产物；
+ *  - 已有同名文件不覆盖；dest 已有同名软链/目录也不写。
+ * 源目录缺失或读不到时返回 {copied:0, skipped:0}，调用方据此安全降级（首次建站）。
+ */
+export function restorePublishedCovers(
+  srcDir: string,
+  destDir: string = COVER_DIR,
+): { copied: number; skipped: number } {
+  let copied = 0;
+  let skipped = 0;
+  let names: string[];
+  try {
+    if (!lstatSync(srcDir).isDirectory()) return { copied, skipped };
+    names = readdirSync(srcDir);
+  } catch {
+    return { copied, skipped };
+  }
+  try {
+    mkdirSync(destDir, { recursive: true });
+  } catch {
+    return { copied, skipped };
+  }
+  for (const name of names) {
+    // 名字是唯一允许的路径来源：不合规（其它后缀、非 16 位 hex、奇怪字符）一律跳过。
+    if (!COVER_FILE_RE.test(name)) { skipped++; continue; }
+    try {
+      const from = join(srcDir, name);
+      const st = lstatSync(from);
+      if (!st.isFile() || st.size === 0 || st.size > MAX_BYTES) { skipped++; continue; }
+      const to = join(destDir, name);
+      if (existsSync(to)) { skipped++; continue; }
+      copyFileSync(from, to);
+      copied++;
+    } catch {
+      skipped++;
+    }
+  }
+  return { copied, skipped };
 }
 
 /**

@@ -577,7 +577,7 @@ function card(e, passing, lead, prevSrc, radar, ctx = {}) {
   const num = Math.round(e.total ?? 0);
   const time = e.published_at ? relTime(e.published_at) : e.rank ? `榜 #${e.rank}` : '时间未知';
   return `
-  <article class="ncard ${cls}" data-id="${e.item_id}" tabindex="0" role="button" aria-label="打开新闻详情">
+  <article class="ncard ${cls}" data-id="${e.item_id}" tabindex="0" role="button" aria-label="打开新闻详情：${esc(headline)}">
     <div class="ncover${img ? '' : ' tc-text'}">
       ${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('tc-text');this.remove()" />` : ''}
       <span class="tc-fb"><span class="tc-src">${esc(source || '新闻')}</span></span>

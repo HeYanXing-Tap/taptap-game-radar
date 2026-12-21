@@ -205,6 +205,38 @@ jobs:
           LLM_MAX_CALLS_PER_RUN: '160'
         run: node --disable-warning=ExperimentalWarning src/cli.ts social --limit=${{ github.event.inputs.rescore == 'true' && '120' || '64' }} ${{ github.event.inputs.rescore == 'true' && '--rescore' || '' }}
 
+      # 冷启动复用已发布的封面：Actions 缓存只恢复 radar.db（covers 表还在），
+      # 但 runner 是新的空工作目录、没有 public/data/covers 文件。不找回旧图，预取会把
+      # 「DB 有缓存、盘上没文件」的旧条目重新抓一遍，把每轮新闻封面的 12 个名额重新占满。
+      # 所以 full/light 在 prefetch-export 之前，从 gh-pages 只读拷回 data/covers 的普通图片。
+      # 只认 <16位sha1>.<jpg|png|webp|gif> 文件名（拒绝软链 / 越界名 / JSON 等其它产物），
+      # 已有文件不覆盖。无分支 / 拉取失败 / 目录缺失都只是降级为冷启动，绝不阻断本轮；
+      # social 轻轮不跑这一步（它自己不管封面）。
+      - name: 恢复 gh-pages 上已发布的封面（冷启动）
+        if: env.SOCIAL_ONLY != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          AUTH="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          rm -rf .ghp-covers
+          set +e
+          git ls-remote --exit-code --heads "$AUTH" gh-pages >/dev/null 2>&1
+          RC=$?
+          set -e
+          if [ "$RC" -eq 0 ]; then
+            if git clone -q --depth 1 -b gh-pages "$AUTH" .ghp-covers 2>/dev/null; then
+              node app/scripts/restore-covers.mjs .ghp-covers app/public/data/covers || echo "封面恢复失败，按冷启动继续"
+            else
+              echo "拉取 gh-pages 失败，按冷启动继续（不阻断本轮）" >&2
+            fi
+          elif [ "$RC" -eq 2 ]; then
+            echo "远端还没有 gh-pages，首次建站：跳过封面复用"
+          else
+            echo "gh-pages 不可访问（ls-remote 退出码 $RC），按冷启动继续" >&2
+          fi
+          rm -rf .ghp-covers
+
       - name: 预取导出素材（封面 / 新游头图）
         if: env.SOCIAL_ONLY != 'true'
         working-directory: app

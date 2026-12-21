@@ -1020,6 +1020,7 @@ await test('新闻卡首条不再渲染 nangle 写作建议，摘要/复制/收�
   assert.ok(html.includes('data-copy-one="topic"'), '复制按钮保留');
   assert.ok(html.includes('data-act="star"') && html.includes('data-act="hide"'), '星标/隐藏操作保留');
   assert.ok(html.includes('href="https://example.com/news-a"'), '原文链接保留');
+  assert.ok(html.includes('aria-label="打开新闻详情：新闻标题A"'), 'aria-label 带标题');
 });
 
 await test('新闻无图/图裂的文字封面不重复标题，评分与操作仍在', () => {
@@ -1031,11 +1032,21 @@ await test('新闻无图/图裂的文字封面不重复标题，评分与操作�
   const cover = html.slice(ci, bi);
   assert.ok(cover.includes('tc-text'), '无图使用文字封面');
   assert.ok(!cover.includes('tc-title'), '文字封面不再重复标题');
-  assert.equal((html.match(/没有配图的新闻/g) || []).length, 1, '整张卡标题只出现一次');
+  const visible = html.replace(/<[^>]*>/g, ' ');
+  assert.equal((visible.match(/没有配图的新闻/g) || []).length, 1, '整张卡可见标题只出现一次');
+  assert.ok(html.includes('aria-label="打开新闻详情：没有配图的新闻"'), 'aria-label 带标题');
   assert.ok(html.includes('class="nscore">73<'), '评分保留');
   assert.ok(html.includes('data-act="star"') && html.includes('data-act="hide"') && html.includes('class="copybtn"'), '评分与操作仍在');
 });
 
+
+
+await test('新闻卡 aria-label 带转义后的标题：引号 / 尖括号 / & 不跳出属性', () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const html = a.run(`card({item_id:703,title:'A "B" <i>&</i> \\'C\\'',url:'https://example.com/news-c',source_name:'来源C',total:66,verdict:'摘要C',published_at:'2026-12-19T02:00:00.000Z'},true,false,null,'topic')`);
+  assert.ok(html.includes('aria-label="打开新闻详情：A &quot;B&quot; &lt;i&gt;&amp;&lt;/i&gt; &#39;C&#39;"'), '引号/尖括号/& 都被转义');
+  assert.ok(!html.includes('aria-label="打开新闻详情：A "'), '标题里的引号没有提前结束属性');
+});
 
 /* ---------- 新闻详情抽屉：真实点击链（摘要/空白/标题链接/复制/星标/忽略） ---------- */
 function newsNode(tag, dataset = {}, classes = [], parent = null, href = '') {
