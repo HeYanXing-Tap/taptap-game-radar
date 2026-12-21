@@ -104,6 +104,7 @@ node scripts/merge-sources.mjs --check  # 信源清单校验
 - 最近改动（倒序）：
 - 12-20 17:10（未提交）PR #5 评审 11 条返修：告警同轮重试不重复入账（失败轮不写 token 历史、发送失败保故障重试补发）、game 故障恢复保留 mode；今日游戏本地 `/api/game-doc`（四池+fresh）；社媒伪信源不进 dueSources/HTTP 体检；audit game total 按证据分区间；countOfGame 计 fresh 且 watch 只是关注标记（正式入池 pass:true 的 watch:true 照计，pass:false 纯观察排除）；内存回退优先；紧凑模式藏 ncard 摘要/角度；todayGroupPicks 多组合并；收藏按共享出处兼容旧键。回归：test-alerts 99、test-today 29、test-audit 37、test-social-bridge 48、test-slim 10；npm test 353；16 个离线脚本 exit 0。
 - 12-20 17:45（未提交）PR #5 二审两处：`/api/game-doc` 复用 `hypeCached` 内存缓存、无缓存不联网立即出四池（test-server 15）；收藏合并卡批量取消/批量撤销 + 旧单键记录兼容（test-today 31）。
+- 12-21 PR #6（agent/news-covers）重点新闻列表保留摘要，写作建议移到详情，复制仍包含建议和链接。跨榜同 ID 按卡片类型打开。缺图新闻优先预取近 3 天入选项，每轮最多 12 条、并发 3，跳过已缓存和不可抓项，四个窗口导出只读缓存。离线验证通过，test-news-covers 44 项、test-today 36 项。实际补图量待下一轮常规更新核对。
   - 12-20 12:40 返修（未提交）：零产出按线独立、严格更新的有效快照计次（10:00→09:00→10:00 只算一次）；失败/cancelled 不计 0 也不恢复，只认同模式明确 success；主站超时与 social 缺失分开报；缺证据不恢复旧故障；checkSite 校验结构；今日摘要 stage 中文化、优先平台/发售事实（不再露 fresh）。test-alerts 74、test-today 23。
   - 12-20 13:04 返修（未提交）：`countOf*` 缺快照/坏结构返回 `null`（不再 `?? 0`），periodic 与 afterRun 共用 `zeroSnapsOf`（有效时间 + 非负整数才建快照）；端到端模拟 stats 有时间+topic 缺两轮 → 未知不计、后补同时间真空榜只计 1、独立正常线继续，afterRun 部分 counts 同理。test-alerts 84。
   - 12-20 16:20（未提交）最终设计定稿（取代 13:31 的纯文字版）：今日 3×3 与重点新闻改成与游戏/推文一致的「上图下文」卡（今日 3 列、新闻 4 列，窄屏降列）；16:9 懒加载封面、无图/图裂用「来源+标题」文字封面；四页统一左上分数角标（10px / 高 24 / Arial 14 700 / 圆角 6）、标题 16/23、摘要 14/22、来源 12、圆角 12、间距 16；操作按钮不压文字，游戏排名移到底栏；保留全部原交互与默认排序；test-today 24、test-slim 10、npm test 353、其余 14 个离线脚本全绿。

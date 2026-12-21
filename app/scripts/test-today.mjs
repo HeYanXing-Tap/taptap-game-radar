@@ -1010,6 +1010,232 @@ await test('PR#5 二审 #2b: 旧版单键撤销记录（{id,snapshot}）仍能�
   assert.equal(ok.n, 2);
 });
 
+await test('新闻卡首条不再渲染 nangle 写作建议，摘要/复制/收藏操作/原文链接都在', () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const html = a.run(`card({item_id:701,title:'新闻标题A',url:'https://example.com/news-a',source_name:'来源A',total:81,verdict:'一句摘要',angle:'可以考虑这样写：从这里切入',published_at:'2026-12-19T02:00:00.000Z'},true,true,null,'topic')`);
+  assert.ok(/class="ncard /.test(html), '仍输出新闻卡');
+  assert.ok(!html.includes('nangle'), '不再输出 nangle 写作建议');
+  assert.ok(!html.includes('可以考虑这样写'), '角度写作建议不再进列表卡');
+  assert.ok(html.includes('class="nv"') && html.includes('一句摘要'), '摘要保留');
+  assert.ok(html.includes('data-copy-one="topic"'), '复制按钮保留');
+  assert.ok(html.includes('data-act="star"') && html.includes('data-act="hide"'), '星标/隐藏操作保留');
+  assert.ok(html.includes('href="https://example.com/news-a"'), '原文链接保留');
+});
+
+await test('新闻无图/图裂的文字封面不重复标题，评分与操作仍在', () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const html = a.run(`card({item_id:702,title:'没有配图的新闻',url:'https://example.com/news-b',source_name:'来源B',total:73,verdict:'摘要B',published_at:'2026-12-19T02:00:00.000Z'},true,true,null,'topic')`);
+  const ci = html.indexOf('<div class="ncover');
+  const bi = html.indexOf('<div class="nbody"');
+  assert.ok(ci >= 0 && bi > ci, '应有封面区和正文区');
+  const cover = html.slice(ci, bi);
+  assert.ok(cover.includes('tc-text'), '无图使用文字封面');
+  assert.ok(!cover.includes('tc-title'), '文字封面不再重复标题');
+  assert.equal((html.match(/没有配图的新闻/g) || []).length, 1, '整张卡标题只出现一次');
+  assert.ok(html.includes('class="nscore">73<'), '评分保留');
+  assert.ok(html.includes('data-act="star"') && html.includes('data-act="hide"') && html.includes('class="copybtn"'), '评分与操作仍在');
+});
+
+
+/* ---------- 新闻详情抽屉：真实点击链（摘要/空白/标题链接/复制/星标/忽略） ---------- */
+function newsNode(tag, dataset = {}, classes = [], parent = null, href = '') {
+  const el = { tagName: tag.toUpperCase(), dataset, classes, href, parent, classList: { contains: (c) => classes.includes(c) } };
+  el.matches = (sel) => sel.split(',').map((x) => x.trim()).some((x) => {
+    if (!x) return false;
+    if (x === 'a') return el.tagName === 'A';
+    if (x === 'button') return el.tagName === 'BUTTON';
+    if (x === 'input') return el.tagName === 'INPUT';
+    if (x === 'select') return el.tagName === 'SELECT';
+    if (x === 'textarea') return el.tagName === 'TEXTAREA';
+    if (x === 'a[href]') return el.tagName === 'A' && !!href;
+    if (x === '[data-act]') return 'act' in dataset;
+    if (x === '[data-copy-one]') return 'copyOne' in dataset;
+    if (x === '[data-soc]') return 'soc' in dataset;
+    if (x === '[data-pool]') return 'pool' in dataset;
+    if (x === '[data-today-tab]') return 'todayTab' in dataset;
+    if (x === '[data-today-act]') return 'todayAct' in dataset;
+    if (x === '[data-today-open]') return 'todayOpen' in dataset;
+    if (x.startsWith('.')) return classes.includes(x.slice(1));
+    if (x.startsWith('#')) return el.id === x.slice(1);
+    return false;
+  });
+  el.closest = (sel) => { let n = el; while (n) { if (n.matches && n.matches(sel)) return n; n = n.parent || null; } return null; };
+  return el;
+}
+
+function newsTree(id) {
+  const sid = String(id);
+  const article = newsNode('article', { id: sid }, ['ncard']);
+  const ncover = newsNode('div', {}, ['ncover'], article);
+  const star = newsNode('button', { act: 'star', id: sid }, ['act', 'star'], ncover);
+  const hide = newsNode('button', { act: 'hide', id: sid }, ['act', 'hide'], ncover);
+  const nbody = newsNode('div', {}, ['nbody'], article);
+  const ntitle = newsNode('h3', {}, ['ntitle'], nbody);
+  const titleLink = newsNode('a', {}, [], ntitle, 'https://example.com/shared-story/');
+  const nv = newsNode('p', {}, ['nv'], nbody);
+  const nm = newsNode('div', {}, ['nm'], nbody);
+  const nfoot = newsNode('div', {}, ['nfoot'], nbody);
+  const copy = newsNode('button', { copyOne: 'topic', id: sid }, ['copybtn'], nfoot);
+  return { article, star, hide, titleLink, nv, nm, copy };
+}
+
+function dispatchKey(a, key, target) {
+  for (const fn of a.docListeners.keydown || []) fn({ key, target, preventDefault() {}, stopPropagation() {} });
+}
+
+await test('新闻卡点摘要/空白打开详情抽屉：完整 angle、标题摘要与原文；链接/复制/星标/忽略各自独立', async () => {
+  const routes = { ...fixtureRoutes(), 'data/mustknow.json': [], 'data/hot.json': [] };
+  const a = createApp({ initialHash: '#topic', routes });
+  assert.ok(await waitFor(() => a.elements['view-topic'].innerHTML.includes('class="ncard ')), '选题页应渲染新闻卡');
+  const html0 = a.elements['view-topic'].innerHTML;
+  assert.ok(/class="ncard [^"]*" data-id="201" tabindex="0" role="button"/.test(html0), '新闻卡可键盘聚焦');
+  assert.ok(a.run('NEWS_ENTRIES.get("201")?.title') === '共享事件新闻', '新闻条目登记进详情 map');
+  assert.ok(a.run('!NEWS_ENTRIES.has("101")'), '游戏条目不进新闻 map');
+
+  const t = newsTree(201);
+  // 1) 点摘要 .nv → 打开新闻详情抽屉
+  dispatchDomClick(a, t.nv);
+  await flush();
+  assert.ok(a.elements.drawer.classList.contains('on'), '点 .nv 应打开抽屉');
+  assert.ok(!a.elements.drawer.classList.contains('soc-mode') && !a.elements.drawer.classList.contains('today-mode'));
+  const body = a.elements.dscroll.innerHTML;
+  assert.ok(body.includes('共享事件新闻'), '抽屉含完整标题');
+  assert.ok(body.includes('新闻结论：值得做'), '抽屉含摘要');
+  assert.ok(body.includes('角度：从玩家情绪切入'), '抽屉含完整 angle');
+  assert.ok(body.includes('写作建议'), 'angle 用可读小标题');
+  assert.ok(a.elements.dfoot.innerHTML.includes('https://example.com/shared-story/'), '抽屉底部有原文');
+  assert.ok(a.elements.dfoot.innerHTML.includes('打开原文'));
+
+  // 2) 点遮罩关闭
+  const mask = newsNode('div', {});
+  mask.id = 'mask';
+  dispatchDomClick(a, mask);
+  await flush();
+  assert.ok(!a.elements.drawer.classList.contains('on'), '点遮罩应关闭抽屉');
+
+  // 3) 点空白（.nm 元信息条）也能再打开；Esc 关闭
+  dispatchDomClick(a, t.nm);
+  await flush();
+  assert.ok(a.elements.drawer.classList.contains('on'), '点空白应打开抽屉');
+  dispatchKey(a, 'Escape', { matches: () => false, closest: () => null });
+  await flush();
+  assert.ok(!a.elements.drawer.classList.contains('on'), 'Esc 应关闭抽屉');
+
+  // 4) 键盘 Enter 聚焦卡片也能打开
+  dispatchKey(a, 'Enter', t.article);
+  await flush();
+  assert.ok(a.elements.drawer.classList.contains('on'), '键盘 Enter 应打开抽屉');
+  a.run('closeDrawer()');
+  assert.ok(!a.elements.drawer.classList.contains('on'));
+
+  // 5) 点标题链接：不打开抽屉（交给浏览器跳原文）
+  dispatchDomClick(a, t.titleLink);
+  await flush();
+  assert.ok(!a.elements.drawer.classList.contains('on'), '标题原文链接不应打开抽屉');
+  assert.equal(a.location.hash, '#topic', '点击不应切榜');
+
+  // 6) 复制：只复制，不打开抽屉，文本含题/角度/链接
+  const copied = [];
+  a.ctx.navigator.clipboard = { writeText: async (txt) => { copied.push(txt); } };
+  dispatchDomClick(a, t.copy);
+  await flush();
+  await flush();
+  assert.equal(copied.length, 1, '复制按钮应写入剪贴板');
+  assert.ok(copied[0].includes('共享事件新闻') && copied[0].includes('角度：从玩家情绪切入') && copied[0].includes('https://example.com/shared-story/'));
+  assert.ok(!a.elements.drawer.classList.contains('on'), '复制不应打开抽屉');
+
+  // 7) 星标：独立写入 localStorage，不打开抽屉
+  dispatchDomClick(a, t.star);
+  await flush();
+  await flush();
+  const flags1 = JSON.parse(a.storage.getItem('radar.flags.v1') || '{}');
+  assert.equal(flags1['star:201'], 1, '星标写入 flags');
+  assert.ok(!a.elements.drawer.classList.contains('on'), '星标不应打开抽屉');
+
+  // 8) 忽略：只隐藏该卡，不打开抽屉
+  dispatchDomClick(a, t.hide);
+  await flush();
+  await flush();
+  const flags2 = JSON.parse(a.storage.getItem('radar.flags.v1') || '{}');
+  assert.equal(flags2['hide:201'], 1, '忽略写入 flags');
+  assert.ok(await waitFor(() => !a.elements['view-topic'].innerHTML.includes('共享事件新闻')), '忽略后该卡不再渲染');
+  assert.ok(!a.elements.drawer.classList.contains('on'), '忽略不应打开抽屉');
+  assert.equal(a.run('state.view'), 'topic', '仍留在重点新闻榜');
+});
+
+await test('新闻详情抽屉不劫持游戏抽屉：topic 视图里点游戏 id 不会打开任何抽屉', async () => {
+  const a = createApp({ initialHash: '', routes: {} });
+  const out = a.run(`(() => { openDrawer(101, null, 'game'); const opened = $('#drawer').classList.contains('on'); if (opened) closeDrawer(); return { opened, hasGame: GAME_ENTRIES.has('101'), hasNews: NEWS_ENTRIES.size }; })()`);
+  assert.equal(out.opened, false);
+  assert.equal(out.hasGame, false);
+  assert.equal(out.hasNews, 0);
+});
+
+
+/* ---------- 跨榜同 ID：按卡片类型明确路由；无图新闻抽屉不重复标题 ---------- */
+await test('跨榜同 ID：先看游戏再点新闻，鼠标 / Enter / 空格都按卡片类型打开正确详情；无图抽屉标题不重复', async () => {
+  const f = fixtures();
+  f.game.entries.push({
+    item_id: 301, radar: 'game', title: '同号游戏', game_key: '同号游戏', stage: 'launch', stage_score: 88,
+    total: 88, verdict: '游戏结论：不串台', facts: 'Steam 评价 100 条', url: 'https://example.com/g-same',
+    source_name: 'GameSrc', first_captured_at: '2026-12-18T01:00:00Z', pass: true, image: '',
+  });
+  f.topic.entries.push({
+    item_id: 301, radar: 'topic', title: '同号新闻', total: 91, verdict: '新闻结论：值得做',
+    angle: '角度：讲清两个榜的区别', url: 'https://example.com/n-same', source_name: 'NewsSrc',
+    first_captured_at: '2026-12-18T01:20:00Z', pass: true,
+  });
+  const routes = {
+    ...fixtureRoutes(), 'data/game-14.json': f.game, 'data/topic-3.json': f.topic,
+    'data/mustknow.json': [], 'data/hot.json': [],
+  };
+  const a = createApp({ initialHash: '#game', routes });
+  assert.ok(await waitFor(() => a.elements['view-game'].innerHTML.includes('data-id="301"')), '游戏榜应渲染同号游戏卡');
+
+  // 游戏卡：鼠标点空白 → 游戏详情
+  const gameCard = newsNode('article', { id: '301' }, ['gc'], null);
+  dispatchDomClick(a, gameCard);
+  await flush();
+  assert.ok(a.elements.drawer.classList.contains('on'));
+  let d = a.elements.dscroll.innerHTML;
+  assert.ok(d.includes('同号游戏') && d.includes('游戏结论：不串台'), '点游戏卡应开游戏详情');
+  assert.ok(!d.includes('同号新闻'), '游戏详情不应串到新闻');
+  a.run('closeDrawer()');
+
+  // 切到新闻榜（GAME_ENTRIES 还在），点同 ID 新闻的摘要 → 新闻详情
+  a.run('switchView("topic")');
+  assert.ok(await waitFor(() => a.elements['view-topic'].innerHTML.includes('data-id="301"')), '新闻榜应渲染同号新闻卡');
+  assert.ok(a.run('GAME_ENTRIES.has("301") && NEWS_ENTRIES.has("301")'), '同 ID 同时存在于两张 map');
+  const ns = newsTree(301);
+  dispatchDomClick(a, ns.nv);
+  await flush();
+  d = a.elements.dscroll.innerHTML;
+  assert.ok(d.includes('同号新闻') && d.includes('角度：讲清两个榜的区别'), '点新闻摘要应开新闻详情');
+  assert.ok(!d.includes('同号游戏'), '新闻详情不应串到游戏');
+  // 无图新闻详情：dph 用来源占位，不重复标题
+  assert.ok(d.includes('<span class="dph">NewsSrc</span>'), '无图封面用来源，不用标题重复占位');
+  assert.equal((d.match(/同号新闻/g) || []).length, 1, '无图新闻详情标题只出现一次');
+  a.run('closeDrawer()');
+
+  // 键盘 Enter / 空格 在新闻卡上也开新闻详情
+  for (const key of ['Enter', ' ']) {
+    dispatchKey(a, key, ns.article);
+    await flush();
+    d = a.elements.dscroll.innerHTML;
+    assert.ok(a.elements.drawer.classList.contains('on') && d.includes('同号新闻') && !d.includes('同号游戏'), `${key} 在新闻卡应开新闻详情`);
+    a.run('closeDrawer()');
+  }
+
+  // 回到游戏榜，键盘 Enter 在游戏卡上开游戏详情
+  a.run('switchView("game")');
+  assert.ok(await waitFor(() => a.elements['view-game'].innerHTML.includes('data-id="301"')));
+  dispatchKey(a, 'Enter', gameCard);
+  await flush();
+  d = a.elements.dscroll.innerHTML;
+  assert.ok(d.includes('同号游戏') && !d.includes('同号新闻'), 'Enter 在游戏卡应开游戏详情');
+  a.run('closeDrawer()');
+});
+
 /* ---------------- 结果 ---------------- */
 console.log(`\n${passed} 通过 / ${failures.length} 失败`);
 if (failures.length) {

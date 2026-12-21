@@ -576,12 +576,11 @@ function card(e, passing, lead, prevSrc, radar, ctx = {}) {
   const source = e.source_name || '';
   const num = Math.round(e.total ?? 0);
   const time = e.published_at ? relTime(e.published_at) : e.rank ? `榜 #${e.rank}` : '时间未知';
-  const angle = lead && e.angle ? `<p class="nangle">${esc(e.angle)}</p>` : '';
   return `
-  <article class="ncard ${cls}" data-id="${e.item_id}">
+  <article class="ncard ${cls}" data-id="${e.item_id}" tabindex="0" role="button" aria-label="打开新闻详情">
     <div class="ncover${img ? '' : ' tc-text'}">
       ${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('tc-text');this.remove()" />` : ''}
-      <span class="tc-fb"><span class="tc-src">${esc(source || '新闻')}</span><span class="tc-title">${esc(headline)}</span></span>
+      <span class="tc-fb"><span class="tc-src">${esc(source || '新闻')}</span></span>
       <span class="nscore">${num}</span>
       <span class="nacts">
         <button class="act star${starred ? ' on' : ''}" data-act="star" data-id="${e.item_id}" title="${starred ? '取消标星' : '标星，待跟进'}">${starred ? '★' : '☆'}</button>
@@ -591,7 +590,6 @@ function card(e, passing, lead, prevSrc, radar, ctx = {}) {
     <div class="nbody">
       <h3 class="ntitle"><a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${esc(headline)}</a></h3>
       ${cleanVerdict(e.verdict) ? `<p class="nv">${esc(cleanVerdict(e.verdict))}</p>` : ''}
-      ${angle}
       <div class="nm">
         ${watchTag}
         ${source && source !== prevSrc ? `<span class="src">${esc(source)}${tierBadge}</span>` : ''}
@@ -608,6 +606,8 @@ function card(e, passing, lead, prevSrc, radar, ctx = {}) {
 const POOL_LABEL = { upcoming: '抢跑', launch: '首发', surge: '黑马' };
 /** item_id → 条目。抽屉按 id 回取数据，不用把整条 JSON 塞进 DOM 属性里 */
 const GAME_ENTRIES = new Map();
+/** 重点新闻条目：ncard 点摘要/空白也要能打开同一个抽屉，按 id 回取 */
+const NEWS_ENTRIES = new Map();
 // 复制按钮只拿到 id，完整字段（角度、事实、appid）在这里回取
 const COPY_MAP = new Map();
 
@@ -674,10 +674,52 @@ function drawerHtml(e, rank) {
   };
 }
 
-function openDrawer(id, rank) {
-  const e = GAME_ENTRIES.get(String(id));
-  if (!e) return;
-  const { body, foot } = drawerHtml(e, rank);
+/** 重点新闻的抽屉内容：标题、摘要、完整 angle（写作建议）与原文入口。 */
+function newsDrawerHtml(e) {
+  const img = cardImage(e);
+  const title = String(e.title || '');
+  const sum = cleanVerdict(e.verdict);
+  const angle = String(e.angle || '').trim();
+  const score = e.total != null ? `${Math.round(e.total)} 分` : '';
+  const when = e.published_at ? relTime(e.published_at) : '';
+  const chips = [
+    e.source_name ? `<span class="dchip">${esc(e.source_name)}</span>` : '',
+    score ? `<span class="dchip">${esc(score)}</span>` : '',
+    when ? `<span class="dchip">${esc(when)}</span>` : '',
+  ].filter(Boolean).join('');
+  return {
+    body:
+      `<div class="dcover${img ? '' : ' nocover'}">` +
+      (img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('nocover');this.remove()" />` : '') +
+      `<span class="dph">${esc(e.source_name || '暂无封面')}</span></div>` +
+      `<div class="dhead"><h2>${esc(title)}</h2><div class="dmeta">${chips}</div></div>` +
+      (sum ? `<div class="dsec"><h4>摘要</h4><p>${esc(sum)}</p></div>` : '') +
+      (angle ? `<div class="dsec angle"><h4>写作建议</h4><p>${esc(angle)}</p></div>` : '') +
+      `<div class="dsec" style="padding-bottom:22px"></div>`,
+    foot: e.url
+      ? `<a class="dbtn primary" href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">打开原文</a>`
+      : '',
+  };
+}
+
+function openDrawer(id, rank, kind) {
+  const key = String(id);
+  // 同一个 item_id 可能同时在游戏榜和新闻榜（如 36874 Family Time / 35292 Finger Parkour）。
+  // 所以由调用方按「卡片类型」明确传入 kind，绝不靠先查哪个 Map 或调换顺序来猜。
+  if (kind !== 'game' && kind !== 'topic') return;
+  if (kind === 'game') {
+    const e = GAME_ENTRIES.get(key);
+    if (!e) return;
+    const { body, foot } = drawerHtml(e, rank);
+    $('#dscroll').innerHTML = body;
+    $('#dfoot').innerHTML = foot;
+    showDrawer();
+    return;
+  }
+  // 重点新闻复用同一个抽屉：列表卡不再显示写作建议，完整 angle 只在详情里看。
+  const n = NEWS_ENTRIES.get(key);
+  if (!n) return;
+  const { body, foot } = newsDrawerHtml(n);
   $('#dscroll').innerHTML = body;
   $('#dfoot').innerHTML = foot;
   showDrawer();
@@ -1088,6 +1130,8 @@ async function renderBoard(radar) {
         .join('');
     bodyHtml = noHit + bodyHtml;
   } else {
+    // 新闻详情抽屉按 id 回取：登记当前这一屏（含「只看收藏」补进来的），与游戏各自独立。
+    for (const e of list) NEWS_ENTRIES.set(String(e.item_id), e);
     // 首屏只放 15 条：再往下就是「今天第三条以后的事」，不该让人先滚屏再思考。
     const TOP = 15;
     const shown = state.topicOpen ? list : list.slice(0, TOP);
@@ -2992,15 +3036,17 @@ document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select, textarea')) return;
   // 键盘也能打开卡片详情（焦点在卡片本身时 Enter / 空格 = 点卡片空白区）
   if (e.key === 'Enter' || e.key === ' ') {
-    const card = e.target.closest && e.target.closest('.gc, .soc-card, .wgi, .today-card, .today-mine-row');
+    const card = e.target.closest && e.target.closest('.gc, .soc-card, .wgi, .today-card, .today-mine-row, .ncard');
     if (card && e.target === card) {
       e.preventDefault();
       if (card.classList.contains('soc-card')) {
         if (card.dataset.key) openSocDrawer(card.dataset.key);
       } else if (card.classList.contains('today-card') || card.classList.contains('today-mine-row')) {
         if (card.dataset.todayOpen) openTodayDetail(card.dataset.todayOpen);
+      } else if (card.classList.contains('ncard')) {
+        if (card.dataset.id) openDrawer(card.dataset.id, null, 'topic');
       } else if (card.dataset.id) {
-        openDrawer(card.dataset.id, card.dataset.rank ? Number(card.dataset.rank) : null);
+        openDrawer(card.dataset.id, card.dataset.rank ? Number(card.dataset.rank) : null, 'game');
       }
       return;
     }
@@ -3061,12 +3107,18 @@ document.addEventListener('click', async (e) => {
   // 点卡片空白处（不是右上角 ☆/×，也不是封面和标题上的链接）→ 滑出详情抽屉
   const wgi = e.target.closest('.wgi');
   if (wgi && wgi.dataset.id) {
-    openDrawer(wgi.dataset.id, Number(wgi.dataset.rank));
+    openDrawer(wgi.dataset.id, Number(wgi.dataset.rank), 'game');
     return;
   }
   const gc = e.target.closest('.gc');
   if (gc && !e.target.closest('a') && gc.dataset.id) {
-    openDrawer(gc.dataset.id, gc.dataset.rank ? Number(gc.dataset.rank) : null);
+    openDrawer(gc.dataset.id, gc.dataset.rank ? Number(gc.dataset.rank) : null, 'game');
+    return;
+  }
+  // 重点新闻：点摘要或空白处 → 新闻详情抽屉；标题的原文链接、复制、星标、忽略都各自先返回
+  const nc = e.target.closest('.ncard');
+  if (nc && !e.target.closest('a, button') && nc.dataset.id) {
+    openDrawer(nc.dataset.id, null, 'topic');
     return;
   }
   // 遮罩和关闭按钮

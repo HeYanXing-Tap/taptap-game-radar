@@ -20,6 +20,10 @@ import type { Radar } from './types.ts';
 
 const OUT = join(APP_ROOT, 'public', 'data');
 
+/** 预取阶段先给「近 3 日入选但缺图」的新闻补封面：限量、限并发。 */
+const NEWS_COVER_MAX = 12;
+const NEWS_COVER_CONCURRENCY = 3;
+
 /**
  * 仓库地址：前端「共创反馈 / 提信源」链接要用它，脚本里不再写死个人域名。
  * CI 里由 workflow 传 RADAR_REPO，本地没传就留空（前端会自动隐藏入口）。
@@ -417,6 +421,11 @@ function mediaCacheSet(key: string, value: string): void {
 export async function prefetchExportMedia(hype?: Map<string, HypeHit>): Promise<number> {
   const growth = growthMap();
   const watch = watchAppids();
+  // 新闻优先：只看近 3 日真正入选（pass）且仍缺图的选题；缓存命中的已由 topicWindow 贴好。
+  // 这里不能先 slice：队列里可能全是负缓存/跳过站点，截断会让真正可抓的后排永远轮不上。
+  // 名额只数真正发出去的请求——由 fillMissingCovers 跳过缓存与跳过站点后再取队首 12 条。
+  const news = topicWindow(3).filter((e) => e.pass && !String(e.image || '').trim());
+  const newsCovers = await fillMissingCovers(news, { max: NEWS_COVER_MAX, concurrency: NEWS_COVER_CONCURRENCY });
   const all = board('game', { days: 14, limit: 5000, onlyPassing: false, ignoreWindow: true });
   const pools = buildPools(all, { growth, hype }, watch);
   const covers = await fillMissingCovers(pools.all.concat(pools.watch), { max: 10 });
@@ -429,7 +438,7 @@ export async function prefetchExportMedia(hype?: Map<string, HypeHit>): Promise<
   }
   const picks = pickFreshFromTopics({ names, appids });
   await enrichFreshFromNetwork(picks);
-  return covers + picks.filter((f) => f.image).length;
+  return newsCovers + covers + picks.filter((f) => f.image).length;
 }
 
 /** 看板和存量清洗共用同一批选题。衰减只影响展示，过线仍看原始分。 */
@@ -441,9 +450,12 @@ export function topicWindow(days: number) {
     .map((e) => ({ ...e, display_score: displayScore(e, now) }));
   scored.sort((a, b) => b.display_score - a.display_score || b.total - a.total);
   // 同游戏前 15 名 ≤2、整榜 ≤5。限流后不再重排，免得把顺延的稿件推回前排。
-  return diversify(scored)
+  const rows = diversify(scored)
     .slice(0, 150)
     .map((e) => ({ ...e, pass: e.total >= thresholdFor('topic', e.tier) }));
+  // 四个窗口导出时都走这里：封面只读预取阶段写好的 covers 缓存，绝不联网；已有图不覆盖。
+  applyCachedCovers(rows);
+  return rows;
 }
 
 /**
